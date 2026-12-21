@@ -17,6 +17,13 @@ The information about older versions may be migrated into a separate document in
 
 ## [Unreleased]
 
+## [v1.0.2-custom.6]
+
+### Fixed
+
+- Keep the query log reason menu inside the viewport on narrow screens and
+  reserve enough width for the default node selection.
+
 ## [v1.0.2-custom.5]
 
 ### Changed

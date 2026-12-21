@@ -269,7 +269,7 @@ export const Header = (props: Props) => {
                     </div>
 
                     <div
-                        class={cn(s.filterField, searchRow.compact)}
+                        class={cn(s.filterField, s.reasonField, searchRow.compact)}
                         data-testid="query-log-reason-filter"
                     >
                         <Select

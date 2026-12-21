@@ -59,6 +59,10 @@
     width: 24px;
     height: 24px;
     color: var(--default-gray-icons);
+
+    @media (max-width: 359px) {
+        display: none;
+    }
 }
 
 .searchSuffix {
@@ -101,6 +105,17 @@
 
     @media (min-width: 1024px) {
         flex: 0 1 auto;
+    }
+}
+
+/* The refresh button occupies 40px plus the 8px gap after the reason field. */
+@media (max-width: 767px) {
+    .filters .reasonField .filterSelect [data-scope='select'][data-part='content'] {
+        position: absolute;
+        right: -48px;
+        left: auto;
+        width: 100%;
+        min-width: min(284px, calc(100vw - 36px));
     }
 }
 
