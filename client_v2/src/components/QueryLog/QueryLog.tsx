@@ -6,6 +6,7 @@ import { Loader } from 'panel/common/ui/Loader';
 import theme from 'panel/lib/theme';
 import {
     queryLogsState,
+    loadLogNodes,
     getLogsConfig,
     setLogsFilter,
     setFilteredLogs,
@@ -73,6 +74,7 @@ export const QueryLog = () => {
     const [rewriteToEdit, setRewriteToEdit] = createSignal<RewriteEntry | undefined>(undefined);
 
     onMount(() => {
+        void loadLogNodes();
         getLogsConfig();
         getAccessList();
         getClients();
@@ -117,7 +119,7 @@ export const QueryLog = () => {
     const currentStatus = () => queryLogsState.filter?.status ?? DEFAULT_LOGS_FILTER.status;
     const currentReason = () => queryLogsState.filter?.reason ?? DEFAULT_LOGS_FILTER.reason;
     const infiniteScrollResetToken = () =>
-        `${currentSearch()}:${currentStatus()}:${currentReason()}`;
+        `${queryLogsState.node}:${currentSearch()}:${currentStatus()}:${currentReason()}`;
     const persistentClientIds = () =>
         (dashboardState.clients || []).flatMap(
             (persistentClient: any) => persistentClient.ids ?? [],

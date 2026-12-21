@@ -1,6 +1,7 @@
 package querylog
 
 import (
+	"context"
 	"fmt"
 	"log/slog"
 	"net"
@@ -23,6 +24,9 @@ import (
 type QueryLog interface {
 	// Interface starts and stops the query log.
 	service.Interface
+
+	// ReadPage applies the local log filters and anonymization for a paired read.
+	ReadPage(ctx context.Context, search string, reasons []string, before string, limit, skip int) ([]map[string]any, error)
 
 	// Add adds a log entry.
 	Add(params *AddParams)

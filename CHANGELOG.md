@@ -28,6 +28,20 @@ See also the [v1.0.3 GitHub milestone][ms-v1.0.3].
 
 NOTE: Add new changes BELOW THIS COMMENT.
 -->
+
+### Added
+
+- The primary server can query logs across paired servers or filter by source.
+  Each server retains its own records and applies its local privacy settings.
+- The settings page shows the running version of each paired server.
+- Install a stable fork release on one paired server or roll it out to all
+  servers in sequence with health checks and startup rollback.
+
+### Changed
+
+- DNS settings now include the upstream rule groups and the default group.
+  The previous group list URL redirects to DNS settings.
+
 <!--
 NOTE: Add new changes ABOVE THIS COMMENT.
 -->

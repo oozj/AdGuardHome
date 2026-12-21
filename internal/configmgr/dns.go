@@ -3,6 +3,7 @@ package configmgr
 import (
 	"net/netip"
 
+	"github.com/AdguardTeam/AdGuardHome/internal/upstreamrules"
 	"github.com/AdguardTeam/dnsproxy/proxy"
 	"github.com/AdguardTeam/golibs/errors"
 	"github.com/AdguardTeam/golibs/netutil"
@@ -89,6 +90,8 @@ type DNSConfig struct {
 
 	// UpstreamDNS is the list of upstream DNS servers.
 	UpstreamDNS []string `yaml:"upstream_dns"`
+
+	UpstreamRuleGroups []upstreamrules.Group `yaml:"upstream_rule_groups,omitempty"`
 
 	// CacheOptimisticAnswerTTL is the default TTL for expired cached responses.
 	CacheOptimisticAnswerTTL timeutil.Duration `yaml:"cache_optimistic_answer_ttl"`

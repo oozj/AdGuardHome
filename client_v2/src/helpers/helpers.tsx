@@ -44,6 +44,8 @@ export type NormalizedDnsResponse = {
 };
 
 export type NormalizedQueryLogItem = {
+    source_node?: string;
+    source_time?: string;
     time: string;
     domain: string;
     unicodeName: string;
@@ -140,6 +142,8 @@ export const normalizeLogs = (logs: QueryLogItem[]): NormalizedQueryLogItem[] =>
                 : [];
 
         return {
+            source_node: log.source_node,
+            source_time: log.source_time,
             time,
             domain,
             unicodeName,

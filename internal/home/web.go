@@ -198,6 +198,7 @@ func (srv *httpsServer) waitForTLSReady() (ok bool) {
 
 // webAPI is the web UI and API server.
 type webAPI struct {
+	configSync *configSyncService
 	conf *webAPIConfig
 
 	// confModifier is used to update the global configuration.
@@ -288,6 +289,22 @@ func newWebAPI(ctx context.Context, conf *webAPIConfig) (w *webAPI) {
 		w.registerInstallHandlers()
 	} else {
 		w.registerControlHandlers()
+
+		if cm, ok := conf.confModifier.(*defaultConfigModifier); ok {
+			confPath := configFilePath(ctx, conf.logger, conf.workDir, conf.confPath)
+			w.configSync = newConfigSyncService(&configSyncServiceConfig{
+				Config:     cm.config,
+				Modifier:   cm,
+				HTTPClient: httpClient(conf.tlsManager),
+				Logger:     conf.logger.With(slogutil.KeyPrefix, "config_sync"),
+				ConfPath:   confPath,
+				WorkDir:    conf.workDir,
+				Validate:   validateSyncedConfig(conf.workDir),
+				Restart:    scheduleConfigSyncRestart,
+			})
+			cm.setConfigSync(w.configSync)
+			w.configSync.register(conf.httpReg, conf.mux)
+		}
 	}
 
 	w.httpsServer = &httpsServer{

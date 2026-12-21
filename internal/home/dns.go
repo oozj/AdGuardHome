@@ -172,6 +172,8 @@ func initDNSServer(
 		return fmt.Errorf("creating new dns server config: %w", err)
 	}
 
+	dnsConf.HTTPClient = config.Filtering.HTTPClient
+
 	// Try to prepare the server with disabled private RDNS resolution if it
 	// failed to prepare as is.  See TODO on [dnsforward.PrivateRDNSError].
 	err = globalContext.dnsServer.Prepare(ctx, dnsConf)
@@ -320,6 +322,7 @@ func dnsConfigToInternal(
 		RatelimitWhitelist:       c.RatelimitWhitelist,
 		RefuseAny:                c.RefuseAny,
 		UpstreamDNS:              c.UpstreamDNS,
+		UpstreamRuleGroups:       c.UpstreamRuleGroups,
 		UpstreamDNSFileName:      c.UpstreamDNSFileName,
 		BootstrapDNS:             c.BootstrapDNS,
 		FallbackDNS:              c.FallbackDNS,

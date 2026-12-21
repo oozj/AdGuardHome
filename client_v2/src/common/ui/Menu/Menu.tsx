@@ -25,7 +25,9 @@ export const Menu = (props: Props) => {
     const location = useLocation();
 
     const isActive = (path: string | string[], full = false) => {
-        const currentPath = location.pathname;
+        const currentPath = location.pathname.startsWith(`${Paths.UpstreamRules}/`)
+            ? Paths.Dns
+            : location.pathname;
         const paths = Array.isArray(path) ? path : [path];
 
         return paths.some((p) => {
@@ -72,6 +74,11 @@ export const Menu = (props: Props) => {
                             routePath: RoutePath.SettingsPage,
                         },
                         { label: 'DNS', path: Paths.Dns, routePath: RoutePath.Dns },
+                        {
+                            label: intl.getMessage('cluster_title'),
+                            path: Paths.ConfigSync,
+                            routePath: RoutePath.ConfigSync,
+                        },
                         {
                             label: intl.getMessage('protocols'),
                             path: Paths.Encryption,

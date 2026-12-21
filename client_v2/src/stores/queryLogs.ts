@@ -1,3 +1,4 @@
+import { getClusterLogs, getClusterNodes } from 'panel/api/generated';
 import { createStore } from 'solid-js/store';
 import { untrack } from 'solid-js';
 import { queryLog, querylogClear, getQueryLogConfig, putQueryLogConfig } from 'panel/api/generated';
@@ -16,6 +17,9 @@ import { normalizeLogs, type NormalizedQueryLogItem } from 'panel/helpers/helper
 import type { GetQueryLogConfigResponse } from 'panel/api/model/getQueryLogConfigResponse';
 
 type QueryLogsState = {
+    nodes: string[];
+    node: string;
+    missing: string[];
     processingGetLogs: boolean;
     processingClear: boolean;
     processingGetConfig: boolean;
@@ -37,6 +41,9 @@ type QueryLogsState = {
 };
 
 const initialState: QueryLogsState = {
+    nodes: [],
+    node: '',
+    missing: [],
     processingGetLogs: true,
     processingClear: false,
     processingGetConfig: false,
@@ -119,7 +126,22 @@ const fetchLogsWithParams = async (olderThan: string, filter?: QueryLogFilter) =
     if (reasons.length > 0) {
         params.reason = reasons;
     }
-    const raw = await queryLog(params);
+    const node = untrack(() => state.node);
+    const request = latestLogsRequest;
+    const raw = node
+        ? await getClusterLogs({
+              node,
+              limit: QUERY_LOGS_PAGE_LIMIT,
+              cursor: olderThan,
+              search: filter?.search,
+              reason: reasons,
+          })
+        : await queryLog(params);
+    if (request === latestLogsRequest && node) {
+        setState('missing', (previous) => [
+            ...new Set([...(olderThan ? previous : []), ...(raw.missing || [])]),
+        ]);
+    }
     return { logs: normalizeLogs(raw.data || []), oldest: raw.oldest || '' };
 };
 
@@ -320,6 +342,27 @@ export const setFilteredLogs = async (filter?: QueryLogFilter): Promise<boolean>
 
 export const setLogsFilter = (filter: QueryLogFilter): void => {
     setState({ filter });
+};
+
+export const selectLogNode = (node: string) => {
+    latestAdditionalRequest += 1;
+    setState({ node, missing: [], logs: [], oldest: '', processingAdditionalLogs: false });
+    return setFilteredLogs(untrack(() => state.filter));
+};
+
+export const loadLogNodes = async () => {
+    try {
+        const info = await getClusterNodes();
+        const ids = (info.nodes || []).map((n) => n.id);
+        const nodes = info.role === 'primary' ? ['all', ...ids] : [];
+        setState('nodes', nodes);
+        const current = untrack(() => state.node);
+        if (!nodes.includes(current) && (current || nodes.length)) {
+            await selectLogNode(nodes[0] || '');
+        }
+    } catch (error) {
+        addErrorToast({ error });
+    }
 };
 
 export const refreshFilteredLogs = async (): Promise<boolean> => {

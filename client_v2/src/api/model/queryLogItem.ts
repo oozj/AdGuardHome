@@ -9,6 +9,8 @@ import type { ResultRule } from './resultRule';
  * Query log item
  */
 export interface QueryLogItem {
+    source_node?: string;
+    source_time?: string;
     answer?: DnsAnswer[];
     /** Answer from upstream server (optional) */
     original_answer?: DnsAnswer[];

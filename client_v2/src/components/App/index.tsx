@@ -50,6 +50,8 @@ import {
     TopUpstreamsPage,
     UpstreamAvgTimePage,
 } from '../Stats';
+import { ConfigSync } from '../ConfigSync/ConfigSync';
+import { UpstreamRuleEditor } from '../UpstreamRules/UpstreamRuleEditor';
 
 const SetupGuideRoute = () => <SetupGuide />;
 const BlockedServicesRoute = () => <BlockedServices />;
@@ -208,6 +210,9 @@ const App = () => {
             <Route path={Paths.SettingsPage} component={Settings} />
             <Route path={Paths.Encryption} component={Encryption} />
             <Route path={Paths.Dns} component={DnsSettings} />
+            <Route path={Paths.UpstreamRules} component={() => <Navigate href={Paths.Dns} />} />
+            <Route path={Paths.ConfigSync} component={ConfigSync} />
+            <Route path={Paths.UpstreamRulesEdit} component={UpstreamRuleEditor} />
             <Route path={Paths.DnsPrivateReverse} component={PrivateReverse} />
             <Route path={Paths.DnsBlocklists} component={Blocklists} />
             <Route path={Paths.DnsAllowlists} component={Allowlists} />

@@ -12,6 +12,8 @@ import { InlineLoader } from 'panel/common/ui/Loader';
 import { IOption } from 'panel/lib/helpers/utils';
 import { DEBOUNCE_FILTER_TIMEOUT } from 'panel/helpers/constants';
 import { useIsMobile } from 'panel/hooks/useMediaQuery';
+import { queryLogsState, selectLogNode } from 'panel/stores/queryLogs';
+import { nodeLabel } from 'panel/helpers/nodeLabel';
 
 import s from './Header.module.pcss';
 
@@ -159,6 +161,12 @@ export const Header = (props: Props) => {
         }
     });
 
+    const nodeOptions = createMemo(() =>
+        queryLogsState.nodes.map((value) => ({
+            value,
+            label: nodeLabel(value),
+        })),
+    );
     const selectedStatus = createMemo(
         () => STATUS_OPTIONS.find((opt) => opt.value === props.currentStatus) || STATUS_OPTIONS[0],
     );
@@ -168,9 +176,32 @@ export const Header = (props: Props) => {
 
     return (
         <div class={s.header}>
-            <h1 class={cn(theme.layout.title, theme.title.h4, theme.title.h3_tablet, s.title)}>
-                {intl.getMessage('query_log')}
-            </h1>
+            <div class={s.heading}>
+                <h1 class={cn(theme.layout.title, theme.title.h4, theme.title.h3_tablet, s.title)}>
+                    {intl.getMessage('query_log')}
+                </h1>
+                <Show when={nodeOptions().length}>
+                    <div class={s.nodeSelect}>
+                        <Select
+                            size="responsive"
+                            options={nodeOptions()}
+                            value={
+                                nodeOptions().find((n) => n.value === queryLogsState.node) ||
+                                nodeOptions()[0]
+                            }
+                            onChange={(option: IOption<string>) => void selectLogNode(option.value)}
+                            menuSize="big"
+                        />
+                    </div>
+                </Show>
+                <Show when={queryLogsState.missing.length}>
+                    <span role="status" class={cn(s.missing, theme.text.t3)}>
+                        {intl.getMessage('cluster_missing', {
+                            nodes: queryLogsState.missing.map(nodeLabel).join(', '),
+                        })}
+                    </span>
+                </Show>
+            </div>
 
             <div class={s.actions}>
                 <div class={s.searchWrapper}>

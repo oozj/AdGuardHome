@@ -1,4 +1,5 @@
 import { Show } from 'solid-js';
+import { nodeLabel } from 'panel/helpers/nodeLabel';
 import cn from 'clsx';
 
 import theme from 'panel/lib/theme';
@@ -132,6 +133,11 @@ export const LogCard = (props: Props) => {
                     </span>
                     <span class={cn(s.fieldValue, theme.text.t3, theme.text.condenced)}>
                         {formatLogDate(props.entry.time)}, {formatLogTime(props.entry.time)}
+                        <Show when={props.entry.source_node}>
+                            <div title={props.entry.source_time}>
+                                {nodeLabel(props.entry.source_node)}
+                            </div>
+                        </Show>
                     </span>
 
                     <span class={cn(s.fieldLabel, theme.text.t3, theme.text.condenced)}>

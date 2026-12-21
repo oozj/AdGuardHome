@@ -12,6 +12,9 @@ import type {
     Clients,
     ClientsFindResponse,
     ClientsSearchRequest,
+    ClusterNodes,
+    ConfigSyncSaveRequest,
+    ConfigSyncStatus,
     DHCPNetInterfaces,
     DNSConfig,
     DhcpConfig,
@@ -27,6 +30,9 @@ import type {
     FilterSetUrl,
     FilterStatus,
     FilteringCheckHostParams,
+    GetClusterLogsParams,
+    GetClusterNodesParams,
+    GetClusterRelease200,
     GetQueryLogConfigResponse,
     GetStatsConfigResponse,
     GetVersionRequest,
@@ -45,6 +51,7 @@ import type {
     RewriteSettings,
     RewriteSettingsBody,
     RewriteUpdateBody,
+    Rollout,
     SafeBrowsingConfig,
     SafeSearchConfig,
     SafebrowsingStatus200,
@@ -55,6 +62,11 @@ import type {
     StatsParams,
     TlsConfig,
     TlsConfigBody,
+    UpstreamRuleGroup,
+    UpstreamRuleGroupIDRequest,
+    UpstreamRuleGroupsStatus,
+    UpstreamRuleTestRequest,
+    UpstreamRuleTestResponse,
     UpstreamsConfig,
     UpstreamsConfigResponse,
     VersionInfo,
@@ -188,6 +200,281 @@ export const beginUpdate = async (options?: RequestInit): Promise<void> => {
     return customFetch<void>(getBeginUpdateUrl(), {
         ...options,
         method: 'POST',
+    });
+};
+
+export const getUpstreamRuleGroupsStatusUrl = () => {
+    return `control/upstream_rules/status`;
+};
+
+/**
+ * @summary Get upstream DNS rule groups
+ */
+export const upstreamRuleGroupsStatus = async (
+    options?: RequestInit,
+): Promise<UpstreamRuleGroupsStatus> => {
+    return customFetch<UpstreamRuleGroupsStatus>(getUpstreamRuleGroupsStatusUrl(), {
+        ...options,
+        method: 'GET',
+    });
+};
+
+export const getUpstreamRuleGroupSaveUrl = () => {
+    return `control/upstream_rules/save`;
+};
+
+/**
+ * @summary Create or update an upstream DNS rule group
+ */
+export const upstreamRuleGroupSave = async (
+    upstreamRuleGroup: UpstreamRuleGroup,
+    options?: RequestInit,
+): Promise<UpstreamRuleGroup> => {
+    return customFetch<UpstreamRuleGroup>(getUpstreamRuleGroupSaveUrl(), {
+        ...options,
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...options?.headers },
+        body: JSON.stringify(upstreamRuleGroup),
+    });
+};
+
+export const getUpstreamRuleGroupDeleteUrl = () => {
+    return `control/upstream_rules/delete`;
+};
+
+/**
+ * @summary Delete an upstream DNS rule group
+ */
+export const upstreamRuleGroupDelete = async (
+    upstreamRuleGroupIDRequest: UpstreamRuleGroupIDRequest,
+    options?: RequestInit,
+): Promise<void> => {
+    return customFetch<void>(getUpstreamRuleGroupDeleteUrl(), {
+        ...options,
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...options?.headers },
+        body: JSON.stringify(upstreamRuleGroupIDRequest),
+    });
+};
+
+export const getUpstreamRuleGroupRefreshUrl = () => {
+    return `control/upstream_rules/refresh`;
+};
+
+/**
+ * @summary Refresh an upstream DNS rule subscription
+ */
+export const upstreamRuleGroupRefresh = async (
+    upstreamRuleGroupIDRequest: UpstreamRuleGroupIDRequest,
+    options?: RequestInit,
+): Promise<UpstreamRuleGroup> => {
+    return customFetch<UpstreamRuleGroup>(getUpstreamRuleGroupRefreshUrl(), {
+        ...options,
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...options?.headers },
+        body: JSON.stringify(upstreamRuleGroupIDRequest),
+    });
+};
+
+export const getUpstreamRuleTestUrl = () => {
+    return `control/upstream_rules/test`;
+};
+
+/**
+ * @summary Test which upstream DNS rule group matches a domain
+ */
+export const upstreamRuleTest = async (
+    upstreamRuleTestRequest: UpstreamRuleTestRequest,
+    options?: RequestInit,
+): Promise<UpstreamRuleTestResponse> => {
+    return customFetch<UpstreamRuleTestResponse>(getUpstreamRuleTestUrl(), {
+        ...options,
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...options?.headers },
+        body: JSON.stringify(upstreamRuleTestRequest),
+    });
+};
+
+export const getConfigSyncStatusUrl = () => {
+    return `control/config_sync/status`;
+};
+
+/**
+ * @summary Get configuration synchronization status
+ */
+export const configSyncStatus = async (options?: RequestInit): Promise<ConfigSyncStatus> => {
+    return customFetch<ConfigSyncStatus>(getConfigSyncStatusUrl(), {
+        ...options,
+        method: 'GET',
+    });
+};
+
+export const getConfigSyncSaveUrl = () => {
+    return `control/config_sync/save`;
+};
+
+/**
+ * @summary Save the local synchronization role and secondary links
+ */
+export const configSyncSave = async (
+    configSyncSaveRequest: ConfigSyncSaveRequest,
+    options?: RequestInit,
+): Promise<ConfigSyncStatus> => {
+    return customFetch<ConfigSyncStatus>(getConfigSyncSaveUrl(), {
+        ...options,
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...options?.headers },
+        body: JSON.stringify(configSyncSaveRequest),
+    });
+};
+
+export const getConfigSyncNowUrl = () => {
+    return `control/config_sync/sync`;
+};
+
+/**
+ * @summary Push the primary configuration to all secondary servers
+ */
+export const configSyncNow = async (options?: RequestInit): Promise<void> => {
+    return customFetch<void>(getConfigSyncNowUrl(), {
+        ...options,
+        method: 'POST',
+    });
+};
+
+export const getConfigSyncRegenerateUrl = () => {
+    return `control/config_sync/regenerate`;
+};
+
+/**
+ * @summary Regenerate the secondary pairing token
+ */
+export const configSyncRegenerate = async (options?: RequestInit): Promise<ConfigSyncStatus> => {
+    return customFetch<ConfigSyncStatus>(getConfigSyncRegenerateUrl(), {
+        ...options,
+        method: 'POST',
+    });
+};
+
+export const getConfigSyncReceiveUrl = () => {
+    return `control/config_sync/receive`;
+};
+
+/**
+ * Authenticates with the pairing token in the Bearer header.
+ * @summary Receive a primary configuration on a secondary server
+ */
+export const configSyncReceive = async (
+    configSyncReceiveBody: string,
+    options?: RequestInit,
+): Promise<void> => {
+    return customFetch<void>(getConfigSyncReceiveUrl(), {
+        ...options,
+        method: 'POST',
+        headers: { 'Content-Type': 'application/yaml', ...options?.headers },
+        body: JSON.stringify(configSyncReceiveBody),
+    });
+};
+
+export const getGetClusterReleaseUrl = () => {
+    return `control/cluster/latest`;
+};
+
+export const getClusterRelease = async (options?: RequestInit): Promise<GetClusterRelease200> => {
+    return customFetch<GetClusterRelease200>(getGetClusterReleaseUrl(), {
+        ...options,
+        method: 'GET',
+    });
+};
+
+export const getGetRolloutUrl = () => {
+    return `control/cluster/progress`;
+};
+
+export const getRollout = async (options?: RequestInit): Promise<Rollout> => {
+    return customFetch<Rollout>(getGetRolloutUrl(), {
+        ...options,
+        method: 'GET',
+    });
+};
+
+export const getStartRolloutUrl = () => {
+    return `control/cluster/rollout`;
+};
+
+export const startRollout = async (rollout: Rollout, options?: RequestInit): Promise<Rollout> => {
+    return customFetch<Rollout>(getStartRolloutUrl(), {
+        ...options,
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...options?.headers },
+        body: JSON.stringify(rollout),
+    });
+};
+
+export const getGetClusterNodesUrl = (params?: GetClusterNodesParams) => {
+    const normalizedParams = new URLSearchParams();
+
+    Object.entries(params || {}).forEach(([key, value]) => {
+        if (value !== undefined) {
+            normalizedParams.append(key, value === null ? 'null' : String(value));
+        }
+    });
+
+    const stringifiedParams = normalizedParams.toString();
+
+    return stringifiedParams.length > 0
+        ? `control/cluster/nodes?${stringifiedParams}`
+        : `control/cluster/nodes`;
+};
+
+/**
+ * @summary getClusterNodes
+ */
+export const getClusterNodes = async (
+    params?: GetClusterNodesParams,
+    options?: RequestInit,
+): Promise<ClusterNodes> => {
+    return customFetch<ClusterNodes>(getGetClusterNodesUrl(params), {
+        ...options,
+        method: 'GET',
+    });
+};
+
+export const getGetClusterLogsUrl = (params?: GetClusterLogsParams) => {
+    const normalizedParams = new URLSearchParams();
+
+    Object.entries(params || {}).forEach(([key, value]) => {
+        const explodeParameters = ['reason'];
+
+        if (Array.isArray(value) && explodeParameters.includes(key)) {
+            value.forEach((v) => {
+                normalizedParams.append(key, v === null ? 'null' : String(v));
+            });
+            return;
+        }
+
+        if (value !== undefined) {
+            normalizedParams.append(key, value === null ? 'null' : String(value));
+        }
+    });
+
+    const stringifiedParams = normalizedParams.toString();
+
+    return stringifiedParams.length > 0
+        ? `control/cluster/logs?${stringifiedParams}`
+        : `control/cluster/logs`;
+};
+
+/**
+ * @summary getClusterLogs
+ */
+export const getClusterLogs = async (
+    params?: GetClusterLogsParams,
+    options?: RequestInit,
+): Promise<QueryLog> => {
+    return customFetch<QueryLog>(getGetClusterLogsUrl(params), {
+        ...options,
+        method: 'GET',
     });
 };
 
@@ -735,6 +1022,7 @@ export const getSafebrowsingEnableUrl = () => {
 };
 
 /**
+ * Deprecated: Use `PUT /control/safebrowsing` instead.
  * @deprecated
  * @summary Enable safebrowsing
  */
@@ -750,6 +1038,7 @@ export const getSafebrowsingDisableUrl = () => {
 };
 
 /**
+ * Deprecated: Use `PUT /control/safebrowsing` instead.
  * @deprecated
  * @summary Disable safebrowsing
  */
@@ -798,6 +1087,7 @@ export const getParentalEnableUrl = () => {
 };
 
 /**
+ * Deprecated: Use `PUT /control/parental` instead.
  * @deprecated
  * @summary Enable parental filtering
  */
@@ -813,6 +1103,7 @@ export const getParentalDisableUrl = () => {
 };
 
 /**
+ * Deprecated: Use `PUT /control/parental` instead.
  * @deprecated
  * @summary Disable parental filtering
  */

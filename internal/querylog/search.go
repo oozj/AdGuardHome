@@ -65,6 +65,9 @@ func (l *queryLog) searchMemory(
 	defer l.bufferLock.Unlock()
 
 	l.buffer.ReverseRange(func(entry *logEntry) (cont bool) {
+		if ctx.Err() != nil {
+			return false
+		}
 		// A shallow clone is enough, since the only thing that this loop
 		// modifies is the client field.
 		e := entry.shallowClone()
@@ -178,8 +181,8 @@ func (r *qLogReader) seekRecord(ctx context.Context, olderThan time.Time) (err e
 		return r.SeekStart()
 	}
 
-	err = r.seekTS(ctx, olderThan.UnixNano())
-	if err == nil {
+	exact, err := r.seekTS(ctx, olderThan.UnixNano())
+	if err == nil && exact {
 		// Read to the next record, because we only need the one that goes
 		// after it.
 		_, err = r.ReadNext()
@@ -227,6 +230,9 @@ func (l *queryLog) readEntries(
 	totalLimit int,
 ) (entries []*logEntry, oldestNano int64, total int) {
 	for total < params.maxFileScanEntries || params.maxFileScanEntries <= 0 {
+		if ctx.Err() != nil {
+			break
+		}
 		ent, ts, rErr := l.readNextEntry(ctx, r, params, cache)
 		if rErr == io.EOF {
 			oldestNano = 0

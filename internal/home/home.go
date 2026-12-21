@@ -17,6 +17,7 @@ import (
 	"slices"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -33,6 +34,7 @@ import (
 	"github.com/AdguardTeam/AdGuardHome/internal/filtering"
 	"github.com/AdguardTeam/AdGuardHome/internal/filtering/hashprefix"
 	"github.com/AdguardTeam/AdGuardHome/internal/filtering/safesearch"
+	"github.com/AdguardTeam/AdGuardHome/internal/forkupdate"
 	"github.com/AdguardTeam/AdGuardHome/internal/permcheck"
 	"github.com/AdguardTeam/AdGuardHome/internal/querylog"
 	"github.com/AdguardTeam/AdGuardHome/internal/stats"
@@ -69,6 +71,8 @@ type homeContext struct {
 // TODO(a.garipov): Refactor.
 var globalContext homeContext
 
+var configSyncRestartRequested atomic.Bool
+
 // Main is the entry point
 func Main(clientBuildFS fs.FS) {
 	ctx := context.Background()
@@ -97,6 +101,15 @@ func Main(clientBuildFS fs.FS) {
 	}
 
 	confPath := initConfigFilename(ctx, l, opts, workDir)
+	if opts.performUpdate {
+		l.Error("Use the primary server's configuration sync page to install a fork release")
+		os.Exit(osutil.ExitCodeFailure)
+	}
+	opts.disableUpdate = true
+	if !opts.checkConfig && opts.serviceControlAction == "" && opts.workDir != "" &&
+		!forkupdate.Managed() && forkupdate.Supported() {
+		os.Exit(forkupdate.Supervise(workDir, confPath, version.Version()))
+	}
 
 	ls := newLogSettings(ctx, l, opts, workDir, confPath)
 
@@ -178,6 +191,12 @@ func Main(clientBuildFS fs.FS) {
 		pidFilePath,
 		legacyNoEtcHosts,
 	)
+	if updateRestart.Load() {
+		os.Exit(forkupdate.RestartCode)
+	}
+	if configSyncRestartRequested.Load() {
+		os.Exit(osutil.ExitCodeFailure)
+	}
 }
 
 // setupContext initializes [globalContext] fields.  It also reads and upgrades
@@ -916,6 +935,9 @@ func run(
 	}
 
 	web.start(ctx)
+	if !isFirstRun && forkupdate.Managed() {
+		go checkUpdateReadiness(config)
+	}
 
 	// Wait for other goroutines to complete their job.
 	<-done

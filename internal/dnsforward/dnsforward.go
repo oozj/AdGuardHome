@@ -167,6 +167,10 @@ type Server struct {
 	// isn't started and so no listen ports are required.
 	internalProxy *proxy.Proxy
 
+	// upstreamRules selects per-request upstream configurations by QNAME.  It
+	// is nil when no upstream rule groups are enabled.
+	upstreamRules *upstreamRuleRuntime
+
 	// ipset processes DNS requests using ipset data.  It must not be nil after
 	// initialization.  See [newIpsetHandler].
 	ipset *ipsetHandler
@@ -192,6 +196,10 @@ type Server struct {
 
 	// serverLock protects Server.
 	serverLock sync.RWMutex
+
+	// upstreamRuleGroupsMu serializes read-modify-write operations on upstream
+	// rule groups without holding serverLock across subscription downloads.
+	upstreamRuleGroupsMu sync.Mutex
 
 	// protectionUpdateInProgress is used to make sure that only one goroutine
 	// updating the protection configuration after a pause is running at a time.
@@ -340,6 +348,7 @@ func (s *Server) WriteDiskConfig(dc *configmgr.DNSConfig) {
 	dc.IpsetList = slices.Clone(sc.IpsetList)
 	dc.PrivateRDNSResolvers = slices.Clone(s.conf.LocalPTRResolvers)
 	dc.UpstreamDNS = slices.Clone(sc.UpstreamDNS)
+	dc.UpstreamRuleGroups = cloneUpstreamRuleGroups(sc.UpstreamRuleGroups)
 
 	dc.CacheOptimisticAnswerTTL = sc.CacheOptimisticAnswerTTL
 	dc.CacheOptimisticMaxAge = sc.CacheOptimisticMaxAge
@@ -703,6 +712,8 @@ func (s *Server) prepareInternalDNS(ctx context.Context) (err error) {
 		// Don't wrap the error, because it's informative enough as is.
 		return err
 	}
+
+	s.prepareUpstreamRuleSettings(ctx, s.bootstrap)
 
 	s.conf.PrivateRDNSUpstreamConfig, err = s.prepareLocalResolvers(ctx)
 	if err != nil {

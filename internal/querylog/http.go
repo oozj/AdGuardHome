@@ -55,6 +55,27 @@ func (l *queryLog) initWeb() {
 	)
 }
 
+// ReadPage reuses the native search criteria and JSON privacy policy.
+func (l *queryLog) ReadPage(ctx context.Context, search string, reasons []string, before string, limit, skip int) ([]map[string]any, error) {
+	if limit < 1 || limit > 101 || skip < 0 || skip > 10000 {
+		return nil, fmt.Errorf("invalid page")
+	}
+	q := url.Values{"search": {search}, "reason": reasons, "older_than": {before},
+		"limit": {strconv.Itoa(limit)}, "offset": {strconv.Itoa(skip)}}
+	params, err := l.parseSearchParams(ctx, &http.Request{URL: &url.URL{RawQuery: q.Encode()}})
+	if err != nil {
+		return nil, err
+	}
+	l.confMu.RLock()
+	entries, oldest := l.search(ctx, params)
+	l.confMu.RUnlock()
+	if err = ctx.Err(); err != nil {
+		return nil, err
+	}
+	data := l.entriesToJSON(ctx, entries, oldest, l.anonymizer.Load())
+	return data["data"].([]jobject), nil
+}
+
 // handleQueryLog is the handler for the GET /control/querylog HTTP API.
 func (l *queryLog) handleQueryLog(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()

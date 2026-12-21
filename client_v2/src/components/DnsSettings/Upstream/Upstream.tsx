@@ -1,6 +1,5 @@
 import { createMemo } from 'solid-js';
 import { useNavigate } from '@solidjs/router';
-import cn from 'clsx';
 
 import intl from 'panel/common/intl';
 import { dnsConfigState, togglePrivatePtrResolvers } from 'panel/stores/dnsConfig';
@@ -88,9 +87,19 @@ export const Upstream = () => {
 
     return (
         <div>
-            <h2 class={cn(theme.layout.subtitle, theme.title.h5, theme.title.h4_tablet)}>
-                {intl.getMessage('upstream_dns')}
-            </h2>
+            <SettingRow
+                variant="link"
+                id="server_addresses"
+                title={intl.getMessage('cluster_default')}
+                description={intl.getMessage('cluster_default_desc')}
+                value={serverAddressesValue()}
+                onClick={serverAddressesDialog.openDialog}
+            />
+            <ServerAddressesDialog
+                open={serverAddressesDialog.open}
+                onClose={serverAddressesDialog.closeDialog}
+                processing={processing()}
+            />
 
             <SettingRow
                 variant="link"
@@ -99,15 +108,6 @@ export const Upstream = () => {
                 description={intl.getMessage('dns_upstream_mode_desc')}
                 value={upstreamModeValue()}
                 onClick={upstreamModeDialog.openDialog}
-            />
-
-            <SettingRow
-                variant="link"
-                id="server_addresses"
-                title={intl.getMessage('dns_server_addresses')}
-                description={intl.getMessage('dns_server_addresses_desc')}
-                value={serverAddressesValue()}
-                onClick={serverAddressesDialog.openDialog}
             />
 
             <SettingRow
@@ -178,11 +178,6 @@ export const Upstream = () => {
             <UpstreamModeDialog
                 open={upstreamModeDialog.open}
                 onClose={upstreamModeDialog.closeDialog}
-                processing={processing()}
-            />
-            <ServerAddressesDialog
-                open={serverAddressesDialog.open}
-                onClose={serverAddressesDialog.closeDialog}
                 processing={processing()}
             />
             <FallbackDnsDialog

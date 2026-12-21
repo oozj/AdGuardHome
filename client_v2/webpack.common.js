@@ -7,7 +7,7 @@ import { BUILD_ENVS } from './constants.js';
 import { getAliasesFromTsconfig } from './scripts/tsconfig-aliases.js';
 import { THEME_BOOTSTRAP_TEMPLATE_PARAMETERS } from './scripts/theme-bootstrap-template.js';
 
-const __dirname = path.dirname(new URL(import.meta.url).pathname);
+const __dirname = import.meta.dirname;
 
 const RESOURCES_PATH = __dirname;
 const ENTRY_MAIN = path.resolve(RESOURCES_PATH, 'src/index.tsx');
