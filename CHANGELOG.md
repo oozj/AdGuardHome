@@ -17,6 +17,15 @@ The information about older versions may be migrated into a separate document in
 
 ## [Unreleased]
 
+## [v1.0.2-custom.4]
+
+### Changed
+
+- Servers already running the latest verified version display "Up to date"
+  in the online updates list.
+
+## [v1.0.2-custom.3]
+
 ### Shared updates
 
 - A paired server can supply a stable release package when the primary's

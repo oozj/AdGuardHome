@@ -161,7 +161,9 @@ export const OnlineUpdates = () => {
                                         }
                                         onClick={() => setSelected(node.id)}
                                     >
-                                        {intl.getMessage('cluster_update')}
+                                        {latest() && node.version === latest()
+                                            ? intl.getMessage('cluster_current')
+                                            : intl.getMessage('cluster_update')}
                                     </Button>
                                 </div>
                             )}

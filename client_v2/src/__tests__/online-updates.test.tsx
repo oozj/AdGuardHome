@@ -48,6 +48,20 @@ describe('Online updates navigation', () => {
         expect(api.startRollout).not.toHaveBeenCalled();
     });
 
+    it('marks a node that already runs the verified release', async () => {
+        const version = 'v1.0.2-custom.4';
+        api.getClusterNodes.mockResolvedValue({
+            role: 'primary',
+            nodes: [{ id: 'local', version }],
+        });
+        api.getClusterRelease.mockResolvedValue({ version });
+        api.getRollout.mockResolvedValue({});
+        render(() => <OnlineUpdates />);
+        expect(await screen.findByRole('button', { name: copy('cluster_current') })).toBeDisabled();
+        expect(screen.getByRole('button', { name: copy('cluster_update_all') })).toBeDisabled();
+        expect(api.startRollout).not.toHaveBeenCalled();
+    });
+
     it('explains the primary role on a secondary without calling update endpoints', async () => {
         api.getClusterNodes.mockResolvedValue({ role: 'secondary', nodes: [{ id: 'local' }] });
         render(() => <OnlineUpdates />);
