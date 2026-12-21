@@ -934,10 +934,12 @@ func run(
 		checkPermissions(ctx, baseLogger, workDir, confPath, dataDirPath, statsDir, querylogDir)
 	}
 
-	web.start(ctx)
+	// The HTTP serving loop blocks until shutdown.  Start the readiness
+	// probe first so an update can be acknowledged while the server runs.
 	if !isFirstRun && forkupdate.Managed() {
 		go checkUpdateReadiness(config)
 	}
+	web.start(ctx)
 
 	// Wait for other goroutines to complete their job.
 	<-done
