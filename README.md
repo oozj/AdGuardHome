@@ -13,6 +13,9 @@ keeping the familiar AdGuard Home interface.
 - Hostname match testing and visible subscription or compile errors.
 - Primary-to-secondary configuration synchronization with copyable pairing
   links, automatic pushes after saves, validation, and manual retry.
+- Query logs on the primary with a server selector, source labels, and
+  partial results when a paired server is unavailable.
+- Single-server and sequential updates from this fork's stable releases.
 
 Matching is based on DNS question names.  URL paths, query strings, and
 fragments are not available in DNS requests and are therefore ignored.
@@ -29,8 +32,7 @@ docker.io/oozjzj/adguardhome:sha-COMMIT_SHA
 ```
 
 Use `latest` for the newest build or a SHA/version tag for reproducible
-deployments.  Version tags such as `0.107.79-custom.2` are created only from
-matching Git tags.
+deployments. Release tags follow the format `v1.0.2-custom.1`.
 
 Both registries provide Linux/AMD64 and Linux/ARM64 images.  A fixed version
 tag is published only from the matching Git tag and is never moved by normal
@@ -88,6 +90,23 @@ docker compose up -d
 ```
 
 ## Upgrade
+
+Install a release with online updates on each node once. Keep the working
+directory private, persistent, writable and executable. Start native builds
+with explicit `-w` and `-c` paths. Containers use these options by default.
+
+On the authenticated primary, open **Settings → Configuration sync** and
+refresh the release information. Select a single node or **Update all**.
+The primary waits for each secondary to return with the requested version
+and working DNS before continuing. It updates itself last. A failure stops
+the batch. Versions already at the target are skipped.
+
+Each server downloads its own binary from the stable GitHub release of
+`oozj/AdGuardHome`, verifies GitHub's SHA-256 digest, checks configuration,
+and starts the candidate under a local launcher. The launcher retains the
+prior version while it checks startup. A failed start restores the previous
+configuration and executable. Keep an independent backup before upgrades.
+The container image tag stays unchanged during in-app updates.
 
 For Docker Compose:
 

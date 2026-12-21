@@ -144,4 +144,3 @@ const GroupModal = ({ isOpen, kind, group, processing, onClose, onSave }: Props)
 };
 
 export default GroupModal;
-

@@ -10,6 +10,7 @@ import (
 	"github.com/AdguardTeam/dnsproxy/proxy"
 	"github.com/AdguardTeam/dnsproxy/upstream"
 	"github.com/AdguardTeam/golibs/logutil/slogutil"
+	"github.com/c2h5oh/datasize"
 )
 
 // upstreamRuleRuntime is an immutable set of compiled rules and prepared
@@ -72,7 +73,7 @@ func (s *Server) prepareUpstreamRuleSettings(ctx context.Context, boot upstream.
 			Timeout:      s.conf.UpstreamTimeout,
 			HTTPVersions: aghnet.UpstreamHTTPVersions(s.conf.UseHTTP3Upstreams),
 			PreferIPv6:   s.conf.BootstrapPreferIPv6,
-			RootCAs:      s.conf.TLSv12Roots,
+			RootCAs:      s.tlsManager.RootCAs(),
 			CipherSuites: s.conf.TLSCiphers,
 		})
 		if err != nil {
@@ -89,7 +90,7 @@ func (s *Server) prepareUpstreamRuleSettings(ctx context.Context, boot upstream.
 		runtime.configs[group.ID] = proxy.NewCustomUpstreamConfig(
 			uc,
 			s.conf.CacheEnabled,
-			int(s.conf.CacheSize),
+			datasize.ByteSize(s.conf.CacheSize),
 			s.conf.EDNSClientSubnet.Enabled,
 		)
 	}

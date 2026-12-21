@@ -51,7 +51,7 @@ export const UpstreamRuleEditor = () => {
                             <button
                                 type="button"
                                 class={cn(theme.link.link, s.back)}
-                                onClick={() => navigate(Paths.UpstreamRules)}
+                                onClick={() => navigate(Paths.Dns)}
                             >
                                 ← {intl.getMessage('upstream_rule_groups_title')}
                             </button>

@@ -82,4 +82,3 @@ const DefaultEditor = () => {
 };
 
 export default DefaultEditor;
-

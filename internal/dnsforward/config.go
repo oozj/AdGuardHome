@@ -3,7 +3,6 @@ package dnsforward
 import (
 	"context"
 	"crypto/tls"
-	"crypto/x509"
 	"fmt"
 	"log/slog"
 	"net"
@@ -31,6 +30,7 @@ import (
 	"github.com/AdguardTeam/golibs/stringutil"
 	"github.com/AdguardTeam/golibs/timeutil"
 	"github.com/AdguardTeam/golibs/validate"
+	"github.com/c2h5oh/datasize"
 )
 
 // Config represents the DNS filtering configuration of AdGuard Home.  The zero
@@ -83,7 +83,8 @@ type Config struct {
 	FallbackDNS []string `yaml:"fallback_dns"`
 
 	// UpstreamMode determines the logic through which upstreams will be used.
-	UpstreamMode UpstreamMode `yaml:"upstream_mode"`
+	// It must be valid.
+	UpstreamMode proxy.UpstreamMode `yaml:"upstream_mode"`
 
 	// UpstreamRuleGroups contains ordered QNAME-based upstream selections.
 	UpstreamRuleGroups []upstreamrules.Group `yaml:"upstream_rule_groups,omitempty"`
@@ -151,7 +152,8 @@ type Config struct {
 	// upstream requests.
 	EnableDNSSEC bool `yaml:"enable_dnssec"`
 
-	// EDNSClientSubnet is the settings list for EDNS Client Subnet.
+	// EDNSClientSubnet is the settings list for EDNS Client Subnet.  It must
+	// not be nil.
 	EDNSClientSubnet *EDNSClientSubnet `yaml:"edns_client_subnet"`
 
 	// MaxGoroutines is the max number of parallel goroutines for processing
@@ -209,7 +211,8 @@ type TLSConfig struct {
 	QUICListenAddrs []*net.UDPAddr
 
 	// HTTPSListenAddrs should be the addresses AdGuard Home is listening on for
-	// DoH connections.  These addresses are announced with DDR.  Each item in
+	// DoH connections.  These addresses are announced with DDR.  The field is
+	// set only if at least one DoH route is configured.  Each item in
 	// the list must be non-nil.
 	HTTPSListenAddrs []netip.AddrPort
 
@@ -277,8 +280,6 @@ type ServerConfig struct {
 	// UpstreamTimeout is the timeout for querying upstream servers.
 	UpstreamTimeout time.Duration
 
-	TLSv12Roots *x509.CertPool // list of root CAs for TLSv1.2
-
 	// TLSCiphers are the IDs of TLS cipher suites to use.
 	TLSCiphers []uint16
 
@@ -317,18 +318,6 @@ type ServerConfig struct {
 	// to upstreams along with the original one.
 	PendingRequestsEnabled bool
 }
-
-// UpstreamMode is a enumeration of upstream mode representations.  See
-// [proxy.UpstreamModeType].
-//
-// TODO(d.kolyshev): Consider using [proxy.UpstreamMode].
-type UpstreamMode string
-
-const (
-	UpstreamModeLoadBalance UpstreamMode = "load_balance"
-	UpstreamModeParallel    UpstreamMode = "parallel"
-	UpstreamModeFastestAddr UpstreamMode = "fastest_addr"
-)
 
 // newProxyConfig creates and validates configuration for the main proxy.
 // s.serverLock must be locked.
@@ -372,18 +361,15 @@ func (s *Server) newProxyConfig(ctx context.Context) (conf *proxy.Config, err er
 		PendingRequests: &proxy.PendingRequestsConfig{
 			Enabled: srvConf.PendingRequestsEnabled,
 		},
-		HTTPConfig:    httpConf,
-		DNSSECEnabled: srvConf.EnableDNSSEC,
+		HTTPConfig:         httpConf,
+		UpstreamMode:       srvConf.UpstreamMode,
+		DNSSECEnabled:      srvConf.EnableDNSSEC,
+		FastestPingTimeout: time.Duration(srvConf.FastestTimeout),
 	}
 
 	if srvConf.EDNSClientSubnet.UseCustom {
 		// TODO(s.chzhen):  Use netip.Addr instead of net.IP inside dnsproxy.
 		conf.EDNSAddr = net.IP(srvConf.EDNSClientSubnet.CustomIP.AsSlice())
-	}
-
-	err = setProxyUpstreamMode(conf, srvConf.UpstreamMode, time.Duration(srvConf.FastestTimeout))
-	if err != nil {
-		return nil, fmt.Errorf("upstream mode: %w", err)
 	}
 
 	conf.BogusNXDomain, err = parseBogusNXDOMAIN(srvConf.BogusNXDomain)
@@ -406,7 +392,7 @@ func (s *Server) newProxyConfig(ctx context.Context) (conf *proxy.Config, err er
 		srvConf.CacheMaxTTL,
 	)
 	if err != nil {
-		// Don't wrap the error since it's informative enough as is.
+		// Don't wrap the error, because it's informative enough as is.
 		return nil, err
 	}
 
@@ -415,19 +401,27 @@ func (s *Server) newProxyConfig(ctx context.Context) (conf *proxy.Config, err er
 
 // newRatelimitMw returns the ratelimit middleware.  In case of invalid
 // ratelimit configuration returns an error. l must not be nil.
-func newRatelimitMw(
-	l *slog.Logger,
-	conf ServerConfig,
-) (mw proxy.Middleware, err error) {
+func newRatelimitMw(l *slog.Logger, conf ServerConfig) (mw proxy.Middleware, err error) {
 	if conf.Ratelimit == 0 {
 		return proxy.MiddlewareFunc(proxy.PassThrough), nil
 	}
 
+	allowListAddrs := make(netutil.SliceSubnetSet, 0, len(conf.RatelimitWhitelist))
+	for i, s := range conf.RatelimitWhitelist {
+		if !s.IsValid() {
+			return nil, fmt.Errorf("ratelimit: whitelist: at index %d: invalid ip", i)
+		}
+
+		s = s.Unmap()
+		allowListAddrs = append(allowListAddrs, netip.PrefixFrom(s, s.BitLen()))
+	}
+
 	rlConf := &ratelimit.Config{
-		Logger:        l.With(slogutil.KeyPrefix, "ratelimit"),
-		Ratelimit:     uint(conf.Ratelimit),
-		SubnetLenIPv4: conf.RatelimitSubnetLenIPv4,
-		SubnetLenIPv6: conf.RatelimitSubnetLenIPv6,
+		Logger:         l.With(slogutil.KeyPrefix, "ratelimit"),
+		Ratelimit:      uint(conf.Ratelimit),
+		SubnetLenIPv4:  conf.RatelimitSubnetLenIPv4,
+		SubnetLenIPv6:  conf.RatelimitSubnetLenIPv6,
+		AllowlistAddrs: allowListAddrs,
 	}
 	if err = rlConf.Validate(); err != nil {
 		return nil, fmt.Errorf("invalid configuration: %w", err)
@@ -446,7 +440,7 @@ func prepareCacheConfig(
 	maxTTL uint32,
 ) (prepared *proxy.Config, err error) {
 	if isEnabled {
-		cacheSize := int(size)
+		cacheSize := datasize.ByteSize(size)
 		err = validate.Positive("cache_size", cacheSize)
 		if err != nil {
 			return nil, fmt.Errorf("cache_enabled is true: %w", err)
@@ -483,11 +477,11 @@ func parseBogusNXDOMAIN(confBogusNXDOMAIN []string) (subnets []netip.Prefix, err
 // is configured
 func (s *Server) initDefaultSettings() {
 	if len(s.conf.UpstreamDNS) == 0 {
-		s.conf.UpstreamDNS = defaultDNS
+		s.conf.UpstreamDNS = defaultDNSUpstream
 	}
 
 	if len(s.conf.BootstrapDNS) == 0 {
-		s.conf.BootstrapDNS = defaultBootstrap
+		s.conf.BootstrapDNS = defaultDNSBootstrap
 	}
 
 	if s.conf.UDPListenAddrs == nil {
@@ -679,7 +673,7 @@ func (conf *ServerConfig) ourAddrsSet(
 		var ifaceAddrs []netip.Addr
 		ifaceAddrs, err = aghnet.CollectAllIfacesAddrs()
 		if err != nil {
-			// Don't wrap the error since it's informative enough as is.
+			// Don't wrap the error, because it's informative enough as is.
 			return nil, err
 		}
 
@@ -722,7 +716,7 @@ func (s *Server) prepareTLS(ctx context.Context, proxyConf *proxy.Config) {
 	proxyConf.TLSListenAddr = s.conf.TLSConf.TLSListenAddrs
 	proxyConf.QUICListenAddr = s.conf.TLSConf.QUICListenAddrs
 
-	proxyConf.TLSConfig = s.tlsConfigProvider.TLSConfig()
+	proxyConf.TLSConfig = s.tlsManager.TLSConfig()
 	if proxyConf.TLSConfig == nil {
 		s.logger.WarnContext(ctx, "tls configuration is not set")
 
@@ -778,7 +772,7 @@ func (s *Server) replaceGetCertificate(orig *tls.Config) {
 	orig.GetCertificate = func(chi *tls.ClientHelloInfo) (cert *tls.Certificate, err error) {
 		cert, err = origGetCert(chi)
 		if err != nil {
-			// Don't wrap the error, because it is informative enough as is.
+			// Don't wrap the error, because it's informative enough as is.
 			return nil, err
 		}
 		if cert == nil || cert.Leaf == nil {

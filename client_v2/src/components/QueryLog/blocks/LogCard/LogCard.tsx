@@ -1,4 +1,5 @@
 import { Show } from 'solid-js';
+import { nodeLabel } from 'panel/helpers/nodeLabel';
 import cn from 'clsx';
 
 import theme from 'panel/lib/theme';
@@ -68,7 +69,7 @@ export const LogCard = (props: Props) => {
             onClick={() => props.onRowClick(props.entry)}
             data-testid="query-log-card"
         >
-            <div class={s.cardBody}>
+            <div class={cn(s.cardBody, theme.table.mobileCard)}>
                 <div class={s.cardHeader}>
                     <div class={s.titleBlock}>
                         <div class={s.titleRow}>
@@ -101,7 +102,7 @@ export const LogCard = (props: Props) => {
                             </div>
                         </div>
 
-                        <span class={cn(s.typeLine, theme.text.t4, theme.text.condenced)}>
+                        <span class={cn(s.typeLine, theme.text.t3, theme.text.condenced)}>
                             {intl.getMessage('type_value', { value: props.entry.type })}, {proto()}
                         </span>
                     </div>
@@ -127,20 +128,25 @@ export const LogCard = (props: Props) => {
                 </div>
 
                 <div class={s.fieldGrid}>
-                    <span class={cn(s.fieldLabel, theme.text.t4, theme.text.condenced)}>
+                    <span class={cn(s.fieldLabel, theme.text.t3, theme.text.condenced)}>
                         {intl.getMessage('time_table_header')}
                     </span>
-                    <span class={cn(s.fieldValue, theme.text.t4, theme.text.condenced)}>
+                    <span class={cn(s.fieldValue, theme.text.t3, theme.text.condenced)}>
                         {formatLogDate(props.entry.time)}, {formatLogTime(props.entry.time)}
+                        <Show when={props.entry.source_node}>
+                            <div title={props.entry.source_time}>
+                                {nodeLabel(props.entry.source_node)}
+                            </div>
+                        </Show>
                     </span>
 
-                    <span class={cn(s.fieldLabel, theme.text.t4, theme.text.condenced)}>
+                    <span class={cn(s.fieldLabel, theme.text.t3, theme.text.condenced)}>
                         {intl.getMessage('status_table_header')}
                     </span>
                     <span
                         class={cn(
                             s.status,
-                            theme.text.t4,
+                            theme.text.t3,
                             theme.text.condenced,
                             getStatusClassName(props.entry.reason),
                         )}
@@ -149,36 +155,36 @@ export const LogCard = (props: Props) => {
                     </span>
 
                     <Show when={reasonKey() !== 'none'}>
-                        <span class={cn(s.fieldLabel, theme.text.t4, theme.text.condenced)}>
+                        <span class={cn(s.fieldLabel, theme.text.t3, theme.text.condenced)}>
                             {intl.getMessage('reason_table_header')}
                         </span>
-                        <span class={cn(s.fieldValue, theme.text.t4, theme.text.condenced)}>
+                        <span class={cn(s.fieldValue, theme.text.t3, theme.text.condenced)}>
                             {reasonLabel()}
                             {reasonDetails() ? ` / ${reasonDetails()}` : ''}
                         </span>
                     </Show>
 
-                    <span class={cn(s.fieldLabel, theme.text.t4, theme.text.condenced)}>
+                    <span class={cn(s.fieldLabel, theme.text.t3, theme.text.condenced)}>
                         {intl.getMessage('client_ip')}
                     </span>
-                    <span class={cn(s.fieldValue, theme.text.t4, theme.text.condenced)}>
+                    <span class={cn(s.fieldValue, theme.text.t3, theme.text.condenced)}>
                         {props.entry.client}
                     </span>
 
                     <Show when={clientDetails()}>
-                        <span class={cn(s.fieldLabel, theme.text.t4, theme.text.condenced)}>
+                        <span class={cn(s.fieldLabel, theme.text.t3, theme.text.condenced)}>
                             {intl.getMessage('client_details')}
                         </span>
-                        <span class={cn(s.fieldValue, theme.text.t4, theme.text.condenced)}>
+                        <span class={cn(s.fieldValue, theme.text.t3, theme.text.condenced)}>
                             {clientDetails()}
                         </span>
                     </Show>
 
                     <Show when={clientLocation()}>
-                        <span class={cn(s.fieldLabel, theme.text.t4, theme.text.condenced)}>
+                        <span class={cn(s.fieldLabel, theme.text.t3, theme.text.condenced)}>
                             {intl.getMessage('client_location')}
                         </span>
-                        <span class={cn(s.fieldValue, theme.text.t4, theme.text.condenced)}>
+                        <span class={cn(s.fieldValue, theme.text.t3, theme.text.condenced)}>
                             {clientLocation()}
                         </span>
                     </Show>

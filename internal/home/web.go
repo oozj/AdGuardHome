@@ -2,7 +2,8 @@ package home
 
 import (
 	"context"
-	"crypto/tls"
+	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"io/fs"
 	"log/slog"
@@ -10,18 +11,19 @@ import (
 	"net/netip"
 	"runtime"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/AdguardTeam/AdGuardHome/internal/agh"
 	"github.com/AdguardTeam/AdGuardHome/internal/aghalg"
 	"github.com/AdguardTeam/AdGuardHome/internal/aghhttp"
 	"github.com/AdguardTeam/AdGuardHome/internal/aghnet"
+	"github.com/AdguardTeam/AdGuardHome/internal/aghtls"
 	"github.com/AdguardTeam/AdGuardHome/internal/updater"
 	"github.com/AdguardTeam/golibs/errors"
 	"github.com/AdguardTeam/golibs/logutil/slogutil"
 	"github.com/AdguardTeam/golibs/netutil"
 	"github.com/AdguardTeam/golibs/netutil/httputil"
-	"github.com/AdguardTeam/golibs/netutil/urlutil"
 	"github.com/AdguardTeam/golibs/osutil"
 	"github.com/AdguardTeam/golibs/osutil/executil"
 	"github.com/AdguardTeam/golibs/service"
@@ -68,7 +70,7 @@ type webAPIConfig struct {
 
 	// tlsManager contains the current configuration and state of TLS
 	// encryption.  It must not be nil.
-	tlsManager *tlsManager
+	tlsManager aghtls.Manager
 
 	// auth stores web user information and handles authentication.  It must not
 	// be nil.
@@ -138,15 +140,12 @@ type httpsServer struct {
 	// [httpsServer.server] must also be non-nil.
 	server3 *http3.Server
 
-	// mu protects cert, enabled, and shutdown.  It must not be nil.
+	// mu protects enabled, and shutdown.  It must not be nil.
 	mu *sync.Mutex
 
 	// reconfigured wakes the TLS server loop waiting in [waitForTLSReady]
-	// whenever cert, enabled, or shutdown changes.
+	// whenever enabled or shutdown changes.
 	reconfigured chan unit
-
-	// cert is the certificate used by server and server3.
-	cert tls.Certificate
 
 	// shutdown is true when this httpsServer is shutting down.
 	shutdown bool
@@ -170,14 +169,6 @@ func (srv *httpsServer) inShutdown() (ok bool) {
 	defer srv.mu.Unlock()
 
 	return srv.shutdown
-}
-
-// certificate returns a cert used by the server.  cert must not be modified.
-func (srv *httpsServer) certificate() (cert tls.Certificate) {
-	srv.mu.Lock()
-	defer srv.mu.Unlock()
-
-	return srv.cert
 }
 
 // waitForTLSReady blocks until the server is enabled or a shutdown signal is
@@ -207,6 +198,7 @@ func (srv *httpsServer) waitForTLSReady() (ok bool) {
 
 // webAPI is the web UI and API server.
 type webAPI struct {
+	configSync *configSyncService
 	conf *webAPIConfig
 
 	// confModifier is used to update the global configuration.
@@ -228,9 +220,8 @@ type webAPI struct {
 	// nil.
 	baseLogger *slog.Logger
 
-	// tlsManager contains the current configuration and state of TLS
-	// encryption.
-	tlsManager *tlsManager
+	// tlsManager manages the TLS state.  It must not be nil.
+	tlsManager aghtls.Manager
 
 	// auth stores web user information and handles authentication.
 	auth *auth
@@ -238,13 +229,16 @@ type webAPI struct {
 	// hostsContainer is used for DNS initialization on updates.
 	hostsContainer *aghnet.HostsContainer
 
-	configSync *configSyncService
+	// httpsServer is the server that handles HTTPS traffic.  It must not be
+	// nil.
+	httpsServer *httpsServer
 
-	// httpsServer is the server that handles HTTPS traffic.  If it is not nil,
-	// [Web.http3Server] must also not be nil.
+	// dohSrv is the DNS-over-HTTPS server, the routes of which are served by
+	// the handlers returned by [webAPI.wrapMux] in front of the authentication
+	// middleware.
 	//
-	// TODO(d.kolyshev):  Make it a pointer.
-	httpsServer httpsServer
+	// TODO(d.kolyshev): Remove after DoH is served on a separate address.
+	dohSrv atomic.Pointer[doHServer]
 
 	// pidFilePath is used for cleanup.
 	pidFilePath string
@@ -263,15 +257,15 @@ func newWebAPI(ctx context.Context, conf *webAPIConfig) (w *webAPI) {
 	w = &webAPI{
 		conf:           conf,
 		confModifier:   conf.confModifier,
-		httpReg:        conf.httpReg,
 		cmdCons:        conf.CommandConstructor,
+		httpReg:        conf.httpReg,
 		logger:         conf.logger,
 		baseLogger:     conf.baseLogger,
 		tlsManager:     conf.tlsManager,
 		auth:           conf.auth,
+		hostsContainer: conf.hostsContainer,
 		pidFilePath:    conf.pidFilePath,
 		startTime:      time.Now(),
-		hostsContainer: conf.hostsContainer,
 	}
 
 	clientFS := http.FileServer(http.FS(conf.clientFS))
@@ -313,32 +307,30 @@ func newWebAPI(ctx context.Context, conf *webAPIConfig) (w *webAPI) {
 		}
 	}
 
-	w.httpsServer.logger = conf.baseLogger.With(slogutil.KeyPrefix, "https_server")
-	w.httpsServer.mu = &sync.Mutex{}
-	w.httpsServer.reconfigured = make(chan unit, 1)
+	w.httpsServer = &httpsServer{
+		logger:       conf.baseLogger.With(slogutil.KeyPrefix, "https_server"),
+		mu:           &sync.Mutex{},
+		reconfigured: make(chan unit, 1),
+	}
 
 	return w
 }
 
 // tlsConfigChanged updates the TLS configuration and restarts the HTTPS server
-// if necessary.  tlsConf must not be nil.
-func (web *webAPI) tlsConfigChanged(ctx context.Context, tlsConf *tlsConfigSettings) {
+// if necessary.
+func (web *webAPI) tlsConfigChanged(ctx context.Context) {
 	defer slogutil.RecoverAndExit(ctx, web.logger, osutil.ExitCodeFailure)
 
 	web.logger.DebugContext(ctx, "applying new tls configuration")
 
-	enabled := tlsConf.Enabled &&
-		tlsConf.PortHTTPS != 0 &&
-		len(tlsConf.PrivateKeyData) != 0 &&
-		len(tlsConf.CertificateChainData) != 0
-	var cert tls.Certificate
-	var err error
-	if enabled {
-		cert, err = tls.X509KeyPair(tlsConf.CertificateChainData, tlsConf.PrivateKeyData)
-		if err != nil {
-			panic(err)
-		}
-	}
+	extTLSConf := web.tlsManager.ExtendedTLSConfig()
+	tlsConf := web.tlsManager.TLSConfig()
+
+	enabled := tlsConf != nil &&
+		extTLSConf.Enabled &&
+		extTLSConf.PortHTTPS != 0 &&
+		len(extTLSConf.PrivateKeyData) != 0 &&
+		len(extTLSConf.CertificateChainData) != 0
 
 	// TODO(d.kolyshev):  Consider protecting server with mu.
 	if web.httpsServer.server != nil {
@@ -355,7 +347,6 @@ func (web *webAPI) tlsConfigChanged(ctx context.Context, tlsConf *tlsConfigSetti
 		defer web.httpsServer.mu.Unlock()
 
 		web.httpsServer.enabled = enabled
-		web.httpsServer.cert = cert
 	}()
 
 	web.httpsServer.notifyReconfigured(ctx)
@@ -370,12 +361,19 @@ func (web *webAPI) start(ctx context.Context) {
 
 	web.logger.InfoContext(ctx, "AdGuard Home is available at the following addresses:")
 
-	// For https, we have a separate goroutine loop.
-	go web.tlsServerLoop(ctx)
+	go func() {
+		// Apply the initial TLS configuration.  The background context is used
+		// because tlsConfigChanged wraps context with timeout on its own and shuts
+		// down the server, which handles current request.
+		web.tlsConfigChanged(context.Background())
+
+		// For https, we have a separate goroutine loop.
+		web.tlsServerLoop(ctx)
+	}()
 
 	// This loop is used as an ability to change listening host and/or port.
 	for !web.httpsServer.inShutdown() {
-		printHTTPAddresses(ctx, web.logger, urlutil.SchemeHTTP, web.tlsManager)
+		printHTTPAddresses(ctx, web.logger)
 		errs := make(chan error, 2)
 
 		logger := web.baseLogger.With(loggerKeyServer, "plain")
@@ -416,15 +414,47 @@ func (web *webAPI) start(ctx context.Context) {
 	}
 }
 
+// setDoHServer sets the DoH server, the routes of which are served by the
+// handlers returned by [webAPI.wrapMux], including the ones created before this
+// call.  srv must not be nil.
+func (web *webAPI) setDoHServer(srv *doHServer) {
+	web.dohSrv.Store(srv)
+}
+
 // wrapMux wraps mux with common middlewares.  l must not be nil.
 func (web *webAPI) wrapMux(l *slog.Logger) (h http.Handler) {
-	h = httputil.Wrap(web.conf.mux, httputil.MiddlewareFunc(limitRequestBody))
+	h = httputil.Wrap(
+		web.conf.mux,
+		httputil.MiddlewareFunc(limitRequestBody),
+		httputil.MiddlewareFunc(noCacheHeaders),
+	)
 
 	// TODO(a.garipov):  Remove other logs like this in other code.
 	logMw := httputil.NewLogMiddleware(l, slog.LevelDebug)
 	h = logMw.Wrap(h)
 
-	return web.auth.middleware().Wrap(h)
+	h = web.auth.middleware().Wrap(h)
+
+	// TODO(d.kolyshev):  Remove after DoH is served on a separate address.
+	h = web.wrapDoHRoutes(h)
+
+	return h
+}
+
+// wrapDoHRoutes returns a handler that serves the DoH routes in front of the
+// authentication middleware as soon as the DoH server is set via
+// [webAPI.setDoHServer], including for the handlers created before that, and
+// passes all other requests to h.  h must not be nil.
+func (web *webAPI) wrapDoHRoutes(h http.Handler) (wrapped http.Handler) {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		srv := web.dohSrv.Load()
+
+		if srv != nil && srv.tryServe(w, r) {
+			return
+		}
+
+		h.ServeHTTP(w, r)
+	})
 }
 
 // close gracefully shuts down the HTTP servers.
@@ -488,23 +518,17 @@ func (web *webAPI) serveTLS(ctx context.Context) (next bool) {
 	hdlr := web.wrapMux(logger)
 
 	web.httpsServer.server = &http.Server{
-		Addr:    addr,
-		Handler: hdlr,
-		// TODO(m.kazantsev):  Do not create TLS config manually, but use
-		// [aghtls.TLSConfigProvider].
-		TLSConfig: &tls.Config{
-			Certificates: []tls.Certificate{web.httpsServer.certificate()},
-			RootCAs:      web.tlsManager.rootCerts,
-			CipherSuites: web.tlsManager.customCipherIDs,
-			MinVersion:   tls.VersionTLS12,
-		},
+		Addr:              addr,
+		Handler:           hdlr,
+		TLSConfig:         web.tlsManager.TLSConfig(),
 		ReadTimeout:       web.conf.ReadTimeout,
 		ReadHeaderTimeout: web.conf.ReadHeaderTimeout,
 		WriteTimeout:      web.conf.WriteTimeout,
 		ErrorLog:          slog.NewLogLogger(logger.Handler(), slog.LevelError),
 	}
 
-	printHTTPAddresses(ctx, web.logger, urlutil.SchemeHTTPS, web.tlsManager)
+	extTLSConf := web.tlsManager.ExtendedTLSConfig()
+	printHTTPSAddresses(ctx, web.logger, extTLSConf)
 
 	if web.conf.serveHTTP3 {
 		go web.mustStartHTTP3(ctx, addr)
@@ -531,16 +555,9 @@ func (web *webAPI) mustStartHTTP3(ctx context.Context, address string) {
 	web.httpsServer.server3 = &http3.Server{
 		// TODO(a.garipov): See if there is a way to use the error log as
 		// well as timeouts here.
-		Addr: address,
-		// TODO(m.kazantsev):  Do not create TLS config manually, but use
-		// [aghtls.TLSConfigProvider].
-		TLSConfig: &tls.Config{
-			Certificates: []tls.Certificate{web.httpsServer.certificate()},
-			RootCAs:      web.tlsManager.rootCerts,
-			CipherSuites: web.tlsManager.customCipherIDs,
-			MinVersion:   tls.VersionTLS12,
-		},
-		Handler: hdlr,
+		Addr:      address,
+		TLSConfig: web.tlsManager.TLSConfig(),
+		Handler:   hdlr,
 	}
 
 	web.logger.DebugContext(ctx, "starting http/3 server")
@@ -553,6 +570,7 @@ func (web *webAPI) mustStartHTTP3(ctx context.Context, address string) {
 }
 
 // startPprof launches the debug and profiling server on the provided port.
+// baseLogger must not be nil.
 func startPprof(baseLogger *slog.Logger, port uint16) {
 	addr := netip.AddrPortFrom(netutil.IPv4Localhost(), port)
 
@@ -578,17 +596,15 @@ func startPprof(baseLogger *slog.Logger, port uint16) {
 
 // handleTLSStatus is the handler for the GET /control/tls/status HTTP API.
 func (web *webAPI) handleTLSStatus(w http.ResponseWriter, r *http.Request) {
-	tlsConf := web.tlsManager.extendedTLSConfig()
+	tlsConf := web.tlsManager.ExtendedTLSConfig()
 
 	data := &tlsConfig{
-		tlsConfigSettingsExt: tlsConfigSettingsExt{
-			tlsConfigSettings: *tlsConf,
-			ServePlainDNS:     aghalg.BoolToNullBool(tlsConf.ServePlainDNS),
-		},
-		tlsConfigStatus: &tlsConf.Status,
+		tlsConfigSettings: confToTLSSettings(tlsConf),
+		ServePlainDNS:     aghalg.BoolToNullBool(tlsConf.ServePlainDNS),
+		tlsConfigStatus:   tlsConfigStatusFromConf(&tlsConf.Status),
 	}
 
-	web.tlsManager.marshalTLS(r.Context(), w, r, data)
+	marshalTLS(r.Context(), web.logger, w, r, data)
 }
 
 // handleTLSValidate is the handler for the POST /control/tls/validate HTTP API.
@@ -606,7 +622,7 @@ func (web *webAPI) handleTLSValidate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	extTLSConf := web.tlsManager.extendedTLSConfig()
+	extTLSConf := web.tlsManager.ExtendedTLSConfig()
 
 	if setts.PrivateKeySaved {
 		setts.PrivateKey = extTLSConf.PrivateKey
@@ -622,18 +638,25 @@ func (web *webAPI) handleTLSValidate(w http.ResponseWriter, r *http.Request) {
 
 	// Skip the error check, since we are only interested in the value of
 	// status.WarningValidation.
-	status := &tlsConfigStatus{}
-	_ = web.tlsManager.loadTLSConfig(ctx, &setts.tlsConfigSettings, status)
+	status := &aghtls.TLSConfigStatus{}
+	_ = aghtls.LoadTLSConfig(
+		ctx,
+		web.logger,
+		web.tlsManager,
+		confFromTLSSettings(&setts.tlsConfigSettings),
+		status,
+	)
 	resp := &tlsConfig{
-		tlsConfigSettingsExt: setts,
-		tlsConfigStatus:      status,
+		tlsConfigSettingsExt: *setts,
+		tlsConfigStatus:      tlsConfigStatusFromConf(status),
 	}
 
-	web.tlsManager.marshalTLS(ctx, w, r, resp)
+	marshalTLS(ctx, web.logger, w, r, resp)
 }
 
-// validateTLSSettings returns error if the setts are not valid.
-func (web *webAPI) validateTLSSettings(setts tlsConfigSettingsExt) (err error) {
+// validateTLSSettings returns error if the setts are not valid.  setts must not
+// be nil.
+func (web *webAPI) validateTLSSettings(setts *tlsConfigSettingsExt) (err error) {
 	if !setts.Enabled {
 		if setts.ServePlainDNS == aghalg.NBFalse {
 			// TODO(a.garipov): Support full disabling of all DNS.
@@ -654,7 +677,7 @@ func (web *webAPI) validateTLSSettings(setts tlsConfigSettingsExt) (err error) {
 		config.Lock()
 		defer config.Unlock()
 
-		tlsConf = config.TLS
+		tlsConf = confToTLSSettings(web.tlsManager.ExtendedTLSConfig())
 		webAPIAddr = config.HTTPConfig.Address.Addr()
 		webAPIPort = config.HTTPConfig.Address.Port()
 		plainDNSPort = config.DNS.Port
@@ -667,6 +690,7 @@ func (web *webAPI) validateTLSSettings(setts tlsConfigSettingsExt) (err error) {
 		tcpPort(setts.PortDNSCrypt),
 		udpPort(plainDNSPort),
 		udpPort(setts.PortDNSOverQUIC),
+		web.conf.serveHTTP3,
 	)
 	if err != nil {
 		// Don't wrap the error because it's informative enough as is.
@@ -674,22 +698,41 @@ func (web *webAPI) validateTLSSettings(setts tlsConfigSettingsExt) (err error) {
 	}
 
 	// Don't wrap the error because it's informative enough as is.
-	return checkPortAvailability(tlsConf, setts.tlsConfigSettings, webAPIAddr)
+	return checkPortAvailability(tlsConf, setts.tlsConfigSettings, webAPIAddr, web.conf.serveHTTP3)
 }
 
-// checkPortAvailability checks [tlsConfigSettings.PortHTTPS],
-// [tlsConfigSettings.PortDNSOverTLS], and [tlsConfigSettings.PortDNSOverQUIC]
-// are available for use.  It checks the current configuration and, if needed,
-// attempts to bind to the port.  The function returns human-readable error
-// messages for the frontend.  This is best-effort check to prevent an "address
-// already in use" error.
+// bindingCheck represents a single network protocol binding check.
+type bindingCheck struct {
+	network  string
+	proto    string
+	currPort uint16
+	newPort  uint16
+}
+
+// checkPortAvailability checks ports, which are available for use.  It checks
+// the current configuration and, if needed, attempts to bind to the port.  The
+// function returns human-readable error messages for the frontend.  This is
+// best-effort check to prevent an "address already in use" error.  The checked
+// ports are:
 //
-// TODO(a.garipov): Adapt for HTTP/3.
+//   - [tlsConfigSettings.PortHTTPS] (TCP)
+//   - [tlsConfigSettings.PortHTTPS] (UDP, if HTTP/3 is enabled)
+//   - [tlsConfigSettings.PortDNSOverTLS]
+//   - [tlsConfigSettings.PortDNSOverQUIC]
+//
+// TODO(m.kazantsev):  Base the port check on the ports actually held by the
+// DoH, DoT, and DoQ servers instead of comparing the current and the new
+// settings.
 func checkPortAvailability(
 	currConf tlsConfigSettings,
 	newConf tlsConfigSettings,
 	addr netip.Addr,
+	useHTTP3 bool,
 ) (err error) {
+	if !newConf.Enabled {
+		return nil
+	}
+
 	const (
 		networkTCP = "tcp"
 		networkUDP = "udp"
@@ -699,12 +742,7 @@ func checkPortAvailability(
 		protoDoQ   = "DNS-over-QUIC"
 	)
 
-	needBindingCheck := []struct {
-		network  string
-		proto    string
-		currPort uint16
-		newPort  uint16
-	}{{
+	needBindingCheck := []bindingCheck{{
 		network:  networkTCP,
 		proto:    protoHTTPS,
 		currPort: currConf.PortHTTPS,
@@ -721,10 +759,23 @@ func checkPortAvailability(
 		newPort:  newConf.PortDNSOverQUIC,
 	}}
 
+	if useHTTP3 {
+		http3Check := bindingCheck{
+			network:  networkUDP,
+			proto:    protoHTTPS,
+			currPort: currConf.PortHTTPS,
+			newPort:  newConf.PortHTTPS,
+		}
+
+		needBindingCheck = append(needBindingCheck, http3Check)
+	}
+
 	var errs []error
+	enabledChanged := newConf.Enabled != currConf.Enabled
 	for _, v := range needBindingCheck {
 		port := v.newPort
-		if v.currPort == port {
+
+		if v.currPort == port && !enabledChanged {
 			continue
 		}
 
@@ -741,16 +792,17 @@ func checkPortAvailability(
 // validatePorts validates the uniqueness of TCP and UDP ports for AdGuard Home
 // DNS protocols.
 func validatePorts(
-	bindPort, dohPort, dotPort, dnscryptTCPPort tcpPort,
+	bindPort, dohPort, dotPort, dnscryptPort tcpPort,
 	dnsPort, doqPort udpPort,
+	serveHTTP3 bool,
 ) (err error) {
 	tcpPorts := aghalg.UniqChecker[tcpPort]{}
 	addPorts(
 		tcpPorts,
 		bindPort,
-		dohPort,
+		tcpPort(dohPort),
 		dotPort,
-		dnscryptTCPPort,
+		dnscryptPort,
 		tcpPort(dnsPort),
 	)
 
@@ -760,7 +812,11 @@ func validatePorts(
 	}
 
 	udpPorts := aghalg.UniqChecker[udpPort]{}
-	addPorts(udpPorts, dnsPort, doqPort)
+	addPorts(udpPorts, dnsPort, doqPort, udpPort(dnscryptPort))
+
+	if serveHTTP3 {
+		addPorts(udpPorts, udpPort(dohPort))
+	}
 
 	err = udpPorts.Validate()
 	if err != nil {
@@ -795,11 +851,11 @@ func (web *webAPI) handleTLSConfigure(w http.ResponseWriter, r *http.Request) {
 	var restartHTTPS bool
 	defer func() {
 		if restartHTTPS {
-			web.tlsManager.confModifier.Apply(ctx)
+			web.confModifier.Apply(ctx)
 		}
 	}()
 
-	extTLSConf := web.tlsManager.extendedTLSConfig()
+	extTLSConf := web.tlsManager.ExtendedTLSConfig()
 
 	if req.PrivateKeySaved {
 		req.PrivateKey = extTLSConf.PrivateKey
@@ -807,36 +863,40 @@ func (web *webAPI) handleTLSConfigure(w http.ResponseWriter, r *http.Request) {
 
 	req.StrictSNICheck = extTLSConf.StrictSNICheck
 
-	if err = web.validateTLSSettings(req); err != nil {
+	err = web.validateTLSSettings(req)
+	if err != nil {
 		aghhttp.ErrorAndLog(ctx, web.logger, r, w, http.StatusBadRequest, "%s", err)
 
 		return
 	}
 
-	status := &tlsConfigStatus{}
-	err = web.tlsManager.loadTLSConfig(ctx, &req.tlsConfigSettings, status)
+	status := &aghtls.TLSConfigStatus{}
+	conf := confFromTLSSettings(&req.tlsConfigSettings)
+	err = aghtls.LoadTLSConfig(ctx, web.logger, web.tlsManager, conf, status)
 	if err != nil {
 		resp := &tlsConfig{
-			tlsConfigSettingsExt: req,
-			tlsConfigStatus:      status,
+			tlsConfigSettingsExt: *req,
+			tlsConfigStatus:      tlsConfigStatusFromConf(status),
 		}
 
-		web.tlsManager.marshalTLS(ctx, w, r, resp)
+		marshalTLS(ctx, web.logger, w, r, resp)
 
 		return
 	}
 
-	newTLSConf := &req.tlsConfigSettings
+	newTLSConf := conf
 	newTLSConf.Status = *status
 
-	restartHTTPS, err = web.tlsManager.setConfig(ctx, newTLSConf, req.ServePlainDNS)
+	restartHTTPS, err = web.tlsManager.SetExtendedTLSConfig(ctx, req.ServePlainDNS, newTLSConf)
 	if err != nil {
 		aghhttp.ErrorAndLog(ctx, web.logger, r, w, http.StatusInternalServerError, "%s", err)
 
 		return
 	}
 
-	err = web.reconfigureDNSServer(ctx, newTLSConf)
+	setServePlainDNS(req)
+
+	err = web.reconfigureDNSServer(ctx)
 	if err != nil {
 		web.logger.ErrorContext(ctx, "reconfiguring dns server", slogutil.KeyError, err)
 
@@ -846,41 +906,65 @@ func (web *webAPI) handleTLSConfigure(w http.ResponseWriter, r *http.Request) {
 	}
 
 	resp := &tlsConfig{
-		tlsConfigSettingsExt: req,
-		tlsConfigStatus:      status,
+		tlsConfigSettingsExt: *req,
+		tlsConfigStatus:      tlsConfigStatusFromConf(status),
 	}
 
-	web.tlsManager.marshalTLS(ctx, w, r, resp)
+	web.writeTLSConfigureResponse(ctx, w, r, resp)
+
+	defer func() {
+		// The background context is used because the TLSConfigChanged wraps context
+		// with timeout on its own and shuts down the server, which handles current
+		// request.  It is also should be done in a separate goroutine due to the
+		// same reason.
+		if restartHTTPS {
+			go web.tlsConfigChanged(context.Background())
+		}
+	}()
+}
+
+// setServePlainDNS updates the ServePlainDNS field of [config.DNS].
+func setServePlainDNS(req *tlsConfigSettingsExt) {
+	if req.ServePlainDNS == aghalg.NBNull {
+		return
+	}
+
+	func() {
+		config.Lock()
+		defer config.Unlock()
+
+		config.DNS.ServePlainDNS = req.ServePlainDNS == aghalg.NBTrue
+	}()
+}
+
+// writeTLSConfigureResponse writes the response for the POST
+// /control/tls/configure HTTP API.  All arguments must not be nil.
+func (web *webAPI) writeTLSConfigureResponse(
+	ctx context.Context,
+	w http.ResponseWriter,
+	r *http.Request,
+	resp *tlsConfig,
+) {
+	marshalTLS(ctx, web.logger, w, r, resp)
+
 	rc := http.NewResponseController(w)
-	err = rc.Flush()
+	err := rc.Flush()
 	if err != nil {
 		web.logger.ErrorContext(ctx, "flushing response", slogutil.KeyError, err)
 	}
-
-	// The background context is used because the TLSConfigChanged wraps context
-	// with timeout on its own and shuts down the server, which handles current
-	// request.  It is also should be done in a separate goroutine due to the
-	// same reason.
-	if restartHTTPS {
-		go web.tlsConfigChanged(context.Background(), &req.tlsConfigSettings)
-	}
 }
 
-// reconfigureDNSServer updates the DNS server configuration using extTLSConf.
-// extTLSConf must not be nil.
-func (web *webAPI) reconfigureDNSServer(
-	ctx context.Context,
-	extTLSConf *tlsConfigSettings,
-) (err error) {
+// reconfigureDNSServer reconfigures the DNS server.
+func (web *webAPI) reconfigureDNSServer(ctx context.Context) (err error) {
 	newConf, err := newServerConfig(
 		&config.DNS,
 		config.Clients.Sources,
-		extTLSConf,
 		config.HTTPConfig.DoH,
 		web.tlsManager,
+		config.HTTPConfig.Address,
 		web.httpReg,
 		globalContext.clients.storage,
-		web.tlsManager.confModifier,
+		web.confModifier,
 	)
 	if err != nil {
 		return fmt.Errorf("generating forwarding dns server config: %w", err)
@@ -892,6 +976,72 @@ func (web *webAPI) reconfigureDNSServer(
 	}
 
 	return nil
+}
+
+// marshalTLS encodes sensitive fields and writes data as JSON.  All arguments
+// must not be nil.  data is modified in place.
+func marshalTLS(
+	ctx context.Context,
+	logger *slog.Logger,
+	w http.ResponseWriter,
+	r *http.Request,
+	data *tlsConfig,
+) {
+	if data.CertificateChain != "" {
+		encoded := base64.StdEncoding.EncodeToString([]byte(data.CertificateChain))
+		data.CertificateChain = encoded
+	}
+
+	if data.PrivateKey != "" {
+		data.PrivateKeySaved = true
+		data.PrivateKey = ""
+	}
+
+	aghhttp.WriteJSONResponseOK(ctx, logger, w, r, *data)
+}
+
+// unmarshalTLS handles base64-encoded certificates transparently.  r must not
+// be nil.
+func unmarshalTLS(r *http.Request) (data *tlsConfigSettingsExt, err error) {
+	data = &tlsConfigSettingsExt{}
+
+	err = json.NewDecoder(r.Body).Decode(&data)
+	if err != nil {
+		return data, fmt.Errorf("failed to parse new tls config json: %w", err)
+	}
+
+	if data == nil {
+		return &tlsConfigSettingsExt{}, nil
+	}
+
+	if data.tlsConfigSettings.CertificateChain != "" {
+		var cert []byte
+		cert, err = base64.StdEncoding.DecodeString(data.tlsConfigSettings.CertificateChain)
+		if err != nil {
+			return data, fmt.Errorf("failed to base64-decode certificate chain: %w", err)
+		}
+
+		data.tlsConfigSettings.CertificateChain = string(cert)
+		if data.tlsConfigSettings.CertificatePath != "" {
+			return data, errors.Error("certificate data and file can't be set together")
+		}
+	}
+
+	if data.tlsConfigSettings.PrivateKey == "" {
+		return data, nil
+	}
+
+	key, err := base64.StdEncoding.DecodeString(data.tlsConfigSettings.PrivateKey)
+	if err != nil {
+		return data, fmt.Errorf("failed to base64-decode private key: %w", err)
+	}
+
+	data.tlsConfigSettings.PrivateKey = string(key)
+	if data.tlsConfigSettings.PrivateKeyPath != "" {
+		return data, errors.Error("private key data and file can't be set together")
+	}
+
+	return data, nil
 }
 
 // type check

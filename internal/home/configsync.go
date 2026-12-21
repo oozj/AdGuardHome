@@ -68,6 +68,7 @@ type configSyncServiceConfig struct {
 }
 
 type configSyncService struct {
+	rollout    rolloutState
 	conf       *configuration
 	modifier   agh.ConfigModifier
 	httpClient *http.Client
@@ -192,6 +193,10 @@ func (s *configSyncService) peerStatuses(peers []configsync.Peer) (statuses []co
 }
 
 func (s *configSyncService) handleSave(w http.ResponseWriter, r *http.Request) {
+	if s.rolling() || installing.Load() {
+		w.WriteHeader(http.StatusConflict)
+		return
+	}
 	ctx := r.Context()
 	req := &configSyncSaveRequest{}
 	err := json.NewDecoder(r.Body).Decode(req)
@@ -291,6 +296,10 @@ func (s *configSyncService) handleRegenerate(w http.ResponseWriter, r *http.Requ
 }
 
 func (s *configSyncService) handleSync(w http.ResponseWriter, r *http.Request) {
+	if s.rolling() || installing.Load() {
+		w.WriteHeader(http.StatusConflict)
+		return
+	}
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 	defer cancel()
 
@@ -306,6 +315,7 @@ func (s *configSyncService) handleSync(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *configSyncService) register(httpReg aghhttp.Registrar, mux *http.ServeMux) {
+	s.registerCluster(httpReg, mux)
 	httpReg.Register(http.MethodGet, "/control/config_sync/status", s.handleStatus)
 	httpReg.Register(http.MethodPost, "/control/config_sync/save", s.handleSave)
 	httpReg.Register(http.MethodPost, "/control/config_sync/sync", s.handleSync)
@@ -334,6 +344,10 @@ func (s *configSyncService) run() {
 }
 
 func (s *configSyncService) handleReceive(w http.ResponseWriter, r *http.Request) {
+	if installing.Load() {
+		w.WriteHeader(http.StatusConflict)
+		return
+	}
 	ctx := r.Context()
 	if r.Method != http.MethodPost {
 		http.Error(w, http.StatusText(http.StatusMethodNotAllowed), http.StatusMethodNotAllowed)
@@ -515,7 +529,9 @@ func (s *configSyncService) push(ctx context.Context, peer configsync.Peer, data
 	req.Header.Set("Authorization", "Bearer "+peer.Token)
 	req.Header.Set("Content-Type", "application/yaml")
 
-	resp, err := s.httpClient.Do(req)
+	client := *s.httpClient
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	resp, err := client.Do(req)
 	if err != nil {
 		return fmt.Errorf("synchronizing %s: %w", peer.Endpoint, err)
 	}

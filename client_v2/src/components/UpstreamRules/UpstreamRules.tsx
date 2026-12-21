@@ -1,4 +1,4 @@
-import { createMemo, createSignal, onMount, Show } from 'solid-js';
+import { For, type JSX, createMemo, createSignal, onMount, Show } from 'solid-js';
 import { useNavigate } from '@solidjs/router';
 import cn from 'clsx';
 
@@ -10,8 +10,6 @@ import { PageLoader } from 'panel/common/ui/Loader';
 import { PlusButton } from 'panel/common/ui/PlusButton';
 import { Table, type TableColumn } from 'panel/common/ui/Table';
 import { Paths } from 'panel/components/Routes/Paths';
-import { Upstream } from 'panel/components/DnsSettings/Upstream';
-import { getDnsConfig } from 'panel/stores/dnsConfig';
 import { initSettings } from 'panel/stores/settings';
 import { formatShortDateTime } from 'panel/helpers/helpers';
 import {
@@ -30,9 +28,14 @@ import { UpstreamRuleDialog } from './UpstreamRuleDialog';
 import s from './UpstreamRules.module.pcss';
 
 const countRules = (rules?: string) =>
-    (rules || '')
-        .split('\n')
-        .filter((line) => line.trim() && !line.trim().startsWith('!')).length;
+    (rules || '').split('\n').filter((line) => line.trim() && !line.trim().startsWith('!')).length;
+
+const Field = (props: { label: string; children: JSX.Element }) => (
+    <div class={theme.table.cell}>
+        <span class={theme.table.cellLabel}>{props.label}</span>
+        <div class={theme.table.cellValue}>{props.children}</div>
+    </div>
+);
 
 export const UpstreamRules = () => {
     const navigate = useNavigate();
@@ -42,7 +45,7 @@ export const UpstreamRules = () => {
     const [deleteTarget, setDeleteTarget] = createSignal<UpstreamRuleGroup>();
 
     onMount(() => {
-        void Promise.all([getDnsConfig(), initSettings(), getUpstreamRuleGroups()]);
+        void Promise.all([initSettings(), getUpstreamRuleGroups()]);
     });
 
     const openAdd = (kind: UpstreamRuleGroupKind) => {
@@ -60,12 +63,45 @@ export const UpstreamRules = () => {
     const columns = createMemo<TableColumn<UpstreamRuleGroup>[]>(() => [
         {
             key: 'name',
-            header: { text: intl.getMessage('name_label') },
+            header: { text: intl.getMessage('upstream_rule_groups') },
+            width: 'minmax(0, 1fr)',
             accessor: 'name',
-            sortable: true,
+            sortable: false,
             render: (value: string, group) => (
                 <div class={s.nameCell}>
-                    <span class={theme.common.textOverflow}>{value}</span>
+                    <div class={s.groupText}>
+                        <label for={`upstream_group_${group.id}`} class={theme.text.semibold}>
+                            {value}
+                        </label>
+                        <div class={cn(s.secondary, theme.text.t3)} title={group.url}>
+                            {group.kind === 'subscription'
+                                ? intl.getMessage('upstream_rule_subscription')
+                                : intl.getMessage('upstream_rule_custom')}
+                        </div>
+                        <Show when={group.url}>
+                            <div class={cn(theme.text.t3, s.secondary)} title={group.url}>
+                                {group.url}
+                            </div>
+                        </Show>
+                        <Show when={group.last_error}>
+                            <div class={cn(theme.text.t3, s.errorText)}>{group.last_error}</div>
+                        </Show>
+                        <Show
+                            when={
+                                upstreamRulesState.issues.filter(
+                                    (issue) => issue.group_id === group.id,
+                                ).length
+                            }
+                        >
+                            {(count) => (
+                                <div class={cn(theme.text.t3, s.errorText)}>
+                                    {intl.getMessage('upstream_rule_issue_count', {
+                                        count: count(),
+                                    })}
+                                </div>
+                            )}
+                        </Show>
+                    </div>
                     <Switch
                         id={`upstream_group_${group.id}`}
                         checked={group.enabled}
@@ -78,77 +114,57 @@ export const UpstreamRules = () => {
             ),
         },
         {
-            key: 'kind',
-            header: { text: intl.getMessage('upstream_rule_type') },
-            accessor: 'kind',
-            sortable: true,
-            render: (_value, group) => (
-                <div>
-                    <strong>
-                        {intl.getMessage(
-                            group.kind === 'subscription'
-                                ? 'upstream_rule_subscription'
-                                : 'upstream_rule_custom',
-                        )}
-                    </strong>
-                    <Show when={group.url}>
-                        <div class={cn(theme.text.t3, s.secondary)}>{group.url}</div>
-                    </Show>
-                    <Show when={group.last_error}>
-                        <div class={cn(theme.text.t3, s.errorText)}>{group.last_error}</div>
-                    </Show>
-                    <Show
-                        when={
-                            upstreamRulesState.issues.filter(
-                                (issue) => issue.group_id === group.id,
-                            ).length
-                        }
-                    >
-                        {(count) => (
-                            <div class={cn(theme.text.t3, s.errorText)}>
-                                {intl.getMessage('upstream_rule_issue_count', {
-                                    count: count(),
-                                })}
-                            </div>
-                        )}
-                    </Show>
-                </div>
-            ),
-        },
-        {
             key: 'upstreams',
-            header: { text: intl.getMessage('upstream_rule_dns_servers') },
-            accessor: (group) => group.upstreams.join(', '),
+            header: { text: intl.getMessage('dns_server_addresses') },
+            width: 'minmax(0, 1.35fr)',
             sortable: false,
-            render: (value: string) => <span class={s.servers}>{value}</span>,
+            render: (_, group) => (
+                <Field label={intl.getMessage('dns_server_addresses')}>
+                    <div class={s.servers}>
+                        <For each={group.upstreams || []}>{(server) => <span>{server}</span>}</For>
+                    </div>
+                </Field>
+            ),
         },
         {
             key: 'rules',
             header: { text: intl.getMessage('rules_label') },
             accessor: (group) => group.rules_count ?? countRules(group.rules),
-            sortable: true,
+            width: 76,
+            sortable: false,
+            render: (value: number) => (
+                <Field label={intl.getMessage('rules_label')}>{value}</Field>
+            ),
         },
         {
             key: 'last_updated',
             header: { text: intl.getMessage('last_updated_label') },
             accessor: 'last_updated',
-            sortable: true,
-            render: (value: string) => <span>{value ? formatShortDateTime(value) : '—'}</span>,
+            width: 142,
+            sortable: false,
+            render: (value: string) => (
+                <Field label={intl.getMessage('last_updated_label')}>
+                    {value ? formatShortDateTime(value) : '—'}
+                </Field>
+            ),
         },
         {
             key: 'priority',
             header: { text: intl.getMessage('upstream_rule_priority') },
             accessor: 'priority',
-            sortable: true,
-            width: 90,
+            sortable: false,
+            width: 84,
+            render: (value: number) => (
+                <Field label={intl.getMessage('upstream_rule_priority')}>{value}</Field>
+            ),
         },
         {
             key: 'actions',
             header: { text: '' },
             sortable: false,
-            width: 150,
+            width: 116,
             render: (_value, group) => (
-                <div class={theme.table.cellActions}>
+                <div class={cn(theme.table.cellActions, s.rowActions)}>
                     <Show when={group.kind === 'subscription'}>
                         <button
                             type="button"
@@ -165,7 +181,10 @@ export const UpstreamRules = () => {
                             class={theme.table.action}
                             title={intl.getMessage('upstream_rule_edit_rules')}
                             onClick={() =>
-                                group.id && navigate(Paths.UpstreamRulesEdit.replace(':groupId', String(group.id)))
+                                group.id &&
+                                navigate(
+                                    Paths.UpstreamRulesEdit.replace(':groupId', String(group.id)),
+                                )
                             }
                         >
                             <Icon icon="bullets" color="gray" />
@@ -193,23 +212,12 @@ export const UpstreamRules = () => {
     ]);
 
     return (
-        <div class={theme.layout.container}>
-            <div class={cn(theme.layout.containerIn, theme.layout.containerIn_one_col)}>
-                <h1 class={cn(theme.layout.title, theme.title.h4, theme.title.h3_tablet)}>
-                    {intl.getMessage('upstream_rule_groups_title')}
-                </h1>
-
-                <Upstream />
-
+        <section class={s.section}>
+            <div class={s.intro}>
                 <div class={s.header}>
-                    <div>
-                        <h2 class={cn(theme.layout.subtitle, theme.title.h5, theme.title.h4_tablet)}>
-                            {intl.getMessage('upstream_rule_groups')}
-                        </h2>
-                        <p class={cn(theme.text.t2, s.description)}>
-                            {intl.getMessage('upstream_rule_groups_desc')}
-                        </p>
-                    </div>
+                    <h2 class={cn(theme.title.h5, theme.title.h4_tablet)}>
+                        {intl.getMessage('upstream_rule_groups_title')}
+                    </h2>
                     <button
                         type="button"
                         class={s.refreshButton}
@@ -221,6 +229,9 @@ export const UpstreamRules = () => {
                     </button>
                 </div>
 
+                <p class={cn(theme.text.t2, s.description)}>
+                    {intl.getMessage('upstream_rule_groups_desc')}
+                </p>
                 <div class={s.actions}>
                     <PlusButton onClick={() => openAdd('subscription')}>
                         {intl.getMessage('upstream_rule_add_subscription')}
@@ -229,17 +240,15 @@ export const UpstreamRules = () => {
                         {intl.getMessage('upstream_rule_add_custom')}
                     </PlusButton>
                 </div>
-
-                <Show when={!upstreamRulesState.processing} fallback={<PageLoader />}>
-                    <Table
-                        data={upstreamRulesState.groups}
-                        columns={columns()}
-                        getRowId={(group) => group.id ?? group.name}
-                        defaultSort={{ key: 'priority', direction: 'asc' }}
-                        emptyTable={<div class={s.empty}>{intl.getMessage('upstream_rule_empty')}</div>}
-                    />
-                </Show>
             </div>
+            <Show when={!upstreamRulesState.processing} fallback={<PageLoader />}>
+                <Table
+                    data={[...upstreamRulesState.groups].sort((a, b) => a.priority - b.priority)}
+                    columns={columns()}
+                    getRowId={(group) => group.id ?? group.name}
+                    emptyTable={<div class={s.empty}>{intl.getMessage('upstream_rule_empty')}</div>}
+                />
+            </Show>
 
             <Show when={dialogVisible()}>
                 <UpstreamRuleDialog
@@ -270,6 +279,6 @@ export const UpstreamRules = () => {
                     />
                 )}
             </Show>
-        </div>
+        </section>
     );
 };

@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"io/fs"
+	"log"
 	"log/slog"
 	"net/http"
 	"net/netip"
@@ -21,18 +22,19 @@ import (
 	"time"
 
 	"github.com/AdguardTeam/AdGuardHome/internal/agh"
-	"github.com/AdguardTeam/AdGuardHome/internal/aghalg"
 	"github.com/AdguardTeam/AdGuardHome/internal/aghhttp"
 	"github.com/AdguardTeam/AdGuardHome/internal/aghnet"
 	"github.com/AdguardTeam/AdGuardHome/internal/aghos"
 	"github.com/AdguardTeam/AdGuardHome/internal/aghslog"
 	"github.com/AdguardTeam/AdGuardHome/internal/aghtls"
 	"github.com/AdguardTeam/AdGuardHome/internal/arpdb"
+	"github.com/AdguardTeam/AdGuardHome/internal/configmgr"
 	"github.com/AdguardTeam/AdGuardHome/internal/dhcpd"
 	"github.com/AdguardTeam/AdGuardHome/internal/dnsforward"
 	"github.com/AdguardTeam/AdGuardHome/internal/filtering"
 	"github.com/AdguardTeam/AdGuardHome/internal/filtering/hashprefix"
 	"github.com/AdguardTeam/AdGuardHome/internal/filtering/safesearch"
+	"github.com/AdguardTeam/AdGuardHome/internal/forkupdate"
 	"github.com/AdguardTeam/AdGuardHome/internal/permcheck"
 	"github.com/AdguardTeam/AdGuardHome/internal/querylog"
 	"github.com/AdguardTeam/AdGuardHome/internal/stats"
@@ -41,14 +43,11 @@ import (
 	"github.com/AdguardTeam/dnsproxy/upstream"
 	"github.com/AdguardTeam/golibs/errors"
 	"github.com/AdguardTeam/golibs/hostsfile"
-	"github.com/AdguardTeam/golibs/log"
 	"github.com/AdguardTeam/golibs/logutil/slogutil"
 	"github.com/AdguardTeam/golibs/netutil"
-	"github.com/AdguardTeam/golibs/netutil/httputil"
 	"github.com/AdguardTeam/golibs/netutil/urlutil"
 	"github.com/AdguardTeam/golibs/osutil"
 	"github.com/AdguardTeam/golibs/osutil/executil"
-	"github.com/AdguardTeam/golibs/service"
 )
 
 // Global context
@@ -86,7 +85,11 @@ func Main(clientBuildFS fs.FS) {
 	//
 	// TODO(a.garipov): The comment above is most likely false.  Replace with
 	// package flag.
-	opts := loadCmdLineOpts()
+	//
+	// TODO(a.garipov):  Remove the legacy --no-etc-hosts flag migration and
+	// other legacy option handling in a future version.
+	args, legacyNoEtcHosts := filterNoOpOpts(os.Args, os.Stdout, os.Stderr)
+	opts := loadCmdLineOpts(args)
 
 	// TODO(s.chzhen):  Construct logger from command-line options.
 	l := slog.Default()
@@ -98,18 +101,28 @@ func Main(clientBuildFS fs.FS) {
 	}
 
 	confPath := initConfigFilename(ctx, l, opts, workDir)
+	if opts.performUpdate {
+		l.Error("Use the primary server's configuration sync page to install a fork release")
+		os.Exit(osutil.ExitCodeFailure)
+	}
+	opts.disableUpdate = true
+	if !opts.checkConfig && opts.serviceControlAction == "" && opts.workDir != "" &&
+		!forkupdate.Managed() && forkupdate.Supported() {
+		os.Exit(forkupdate.Supervise(workDir, confPath, version.Version()))
+	}
 
-	ls := getLogSettings(ctx, l, opts, workDir, confPath)
+	ls := newLogSettings(ctx, l, opts, workDir, confPath)
 
 	// TODO(a.garipov): Use slog everywhere.
 	baseLogger := newSlogLogger(ls)
 
 	// Configure log level and output.
 	err = configureLogger(ls, workDir)
-	fatalOnError(err)
+	fatalOnError(ctx, baseLogger, err)
 
 	// Print the first message after logger is configured.
 	baseLogger.InfoContext(ctx, "starting adguard home", "version", version.Full())
+	baseLogger.DebugContext(ctx, "filtered arguments", "before", os.Args, "after", args)
 	baseLogger.DebugContext(ctx, "current working directory", "path", workDir)
 	if opts.runningAsService {
 		baseLogger.InfoContext(ctx, "adguard home is running as a service")
@@ -118,7 +131,7 @@ func Main(clientBuildFS fs.FS) {
 	var glTokenFileRoot *os.Root
 	if opts.glinetMode {
 		glTokenFileRoot, err = os.OpenRoot("/tmp/")
-		fatalOnError(err)
+		fatalOnError(ctx, baseLogger, err)
 	}
 
 	done := make(chan struct{})
@@ -126,23 +139,11 @@ func Main(clientBuildFS fs.FS) {
 	signals := make(chan os.Signal, 1)
 	signal.Notify(signals, syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP, syscall.SIGQUIT)
 
-	pidFilePath := setPIDFilePath(opts)
-
-	var (
-		hc        *aghnet.HostsContainer
-		hcWatcher service.Interface = service.Empty{}
-	)
-	if !opts.noEtcHosts {
-		hc, hcWatcher, err = newHostsContainer(ctx, baseLogger)
-		fatalOnError(err)
-	}
-
+	pidFilePath := setPIDFilePath(ctx, baseLogger, opts)
 	sigHdlrLogger := baseLogger.With(slogutil.KeyPrefix, "signalhdlr")
 	sigHdlrCleanup := &signalHandlerCleanup{
 		logger:          sigHdlrLogger,
-		hostsContainer:  hc,
 		glTokenFileRoot: glTokenFileRoot,
-		hcWatcher:       hcWatcher,
 		done:            done,
 		pidFilePath:     pidFilePath,
 		glinetMode:      opts.glinetMode,
@@ -167,7 +168,7 @@ func Main(clientBuildFS fs.FS) {
 			workDir,
 			confPath,
 			pidFilePath,
-			hc,
+			legacyNoEtcHosts,
 		)
 		if err != nil {
 			svcLogger.ErrorContext(ctx, "action failed", slogutil.KeyError, err)
@@ -177,7 +178,6 @@ func Main(clientBuildFS fs.FS) {
 		return
 	}
 
-	// run the protection
 	run(
 		ctx,
 		baseLogger,
@@ -189,8 +189,11 @@ func Main(clientBuildFS fs.FS) {
 		workDir,
 		confPath,
 		pidFilePath,
-		hc,
+		legacyNoEtcHosts,
 	)
+	if updateRestart.Load() {
+		os.Exit(forkupdate.RestartCode)
+	}
 	if configSyncRestartRequested.Load() {
 		os.Exit(osutil.ExitCodeFailure)
 	}
@@ -205,27 +208,45 @@ func setupContext(
 	workDir string,
 	confPath string,
 	isFirstRun bool,
+	legacyNoEtcHosts bool,
 ) {
 	if isFirstRun {
 		baseLogger.InfoContext(ctx, "this is the first time adguard home has been launched")
 		checkNetworkPermissions(ctx, baseLogger)
+	}
 
+	confFileExists := false
+
+	// TODO(s.chzhen):  Consider adding a key prefix.
+	err := parseConfig(ctx, baseLogger, workDir, confPath, legacyNoEtcHosts)
+	if err != nil {
+		if !errors.Is(err, fs.ErrNotExist) || !isFirstRun {
+			baseLogger.ErrorContext(
+				ctx,
+				"failed to parse configuration file",
+				slogutil.KeyError, err,
+			)
+
+			os.Exit(osutil.ExitCodeFailure)
+		}
+
+		baseLogger.InfoContext(
+			ctx,
+			"configuration file does not exist, because this is the first run",
+		)
+	} else {
+		confFileExists = true
+	}
+
+	if !opts.checkConfig {
 		return
 	}
 
-	// TODO(s.chzhen):  Consider adding a key prefix.
-	err := parseConfig(ctx, baseLogger, workDir, confPath)
-	if err != nil {
-		baseLogger.ErrorContext(ctx, "failed to parse configuration file", slogutil.KeyError, err)
-
-		os.Exit(osutil.ExitCodeFailure)
-	}
-
-	if opts.checkConfig {
+	if confFileExists {
 		baseLogger.InfoContext(ctx, "configuration file is ok")
-
-		os.Exit(osutil.ExitCodeSuccess)
 	}
+
+	os.Exit(osutil.ExitCodeSuccess)
 }
 
 // logIfUnsupported logs a formatted warning if the error is one of the
@@ -283,11 +304,18 @@ func configureOS(ctx context.Context, l *slog.Logger, conf *configuration) (err 
 }
 
 // newHostsContainer initializes the structures to keep up-to-date the hosts
-// provided by the OS.  baseLogger must not be nil.
+// provided by the OS.  watcher is never nil.  baseLogger must not be nil.
 func newHostsContainer(
 	ctx context.Context,
 	baseLogger *slog.Logger,
+	enabled bool,
 ) (etcHosts *aghnet.HostsContainer, watcher aghos.FSWatcher, err error) {
+	watcher = aghos.EmptyFSWatcher{}
+
+	if !enabled {
+		return nil, watcher, nil
+	}
+
 	l := baseLogger.With(slogutil.KeyPrefix, "hosts")
 
 	watcher, err = aghos.NewOSWatcher(&aghos.OSWatcherConfig{
@@ -306,7 +334,7 @@ func newHostsContainer(
 
 	paths, err := hostsfile.DefaultHostsPaths()
 	if err != nil {
-		return nil, nil, fmt.Errorf("getting default system hosts paths: %w", err)
+		return nil, watcher, fmt.Errorf("getting default system hosts paths: %w", err)
 	}
 
 	etcHosts, err = aghnet.NewHostsContainer(
@@ -321,15 +349,69 @@ func newHostsContainer(
 		if errors.Is(err, aghnet.ErrNoHostsPaths) {
 			l.WarnContext(ctx, "initializing hosts container", slogutil.KeyError, err)
 
-			return nil, nil, closeErr
+			return nil, watcher, closeErr
 		}
 
 		err = fmt.Errorf("initializing hosts container: %w", err)
 
-		return nil, nil, errors.WithDeferred(err, closeErr)
+		return nil, watcher, errors.WithDeferred(err, closeErr)
 	}
 
 	return etcHosts, watcher, watcher.Start(ctx)
+}
+
+// dhcpConfigToInternal converts c to the DHCP server settings.  All arguments
+// must not be nil, workDir must not be empty.
+func dhcpConfigToInternal(
+	c *configmgr.DHCPConfig,
+	baseLogger *slog.Logger,
+	confModifier agh.ConfigModifier,
+	httpReg aghhttp.Registrar,
+	workDir string,
+) (s *dhcpd.ServerConfig) {
+	return &dhcpd.ServerConfig{
+		Conf6:              dhcpV6ConfigToInternal(c.Conf6),
+		CommandConstructor: executil.SystemCommandConstructor{},
+		ConfModifier:       confModifier,
+		HTTPReg:            httpReg,
+		Logger:             baseLogger.With(slogutil.KeyPrefix, "dhcpd"),
+		InterfaceName:      c.InterfaceName,
+		LocalDomainName:    c.LocalDomainName,
+		DataDir:            filepath.Join(workDir, dataDir),
+		Conf4:              dhcpV4ConfigToInternal(c.Conf4),
+		Enabled:            c.Enabled,
+	}
+}
+
+// dhcpV4ConfigToInternal converts c to the DHCPv4 server settings.
+func dhcpV4ConfigToInternal(c *configmgr.DHCPv4Config) (s dhcpd.V4ServerConf) {
+	if c == nil {
+		return dhcpd.V4ServerConf{}
+	}
+
+	return dhcpd.V4ServerConf{
+		GatewayIP:     c.GatewayIP,
+		RangeStart:    c.RangeStart,
+		RangeEnd:      c.RangeEnd,
+		SubnetMask:    c.SubnetMask,
+		Options:       c.Options,
+		LeaseDuration: c.LeaseDuration,
+		ICMPTimeout:   c.ICMPTimeout,
+	}
+}
+
+// dhcpV6ConfigToInternal converts c to the DHCPv6 server settings.
+func dhcpV6ConfigToInternal(c *configmgr.DHCPv6Config) (s dhcpd.V6ServerConf) {
+	if c == nil {
+		return dhcpd.V6ServerConf{}
+	}
+
+	return dhcpd.V6ServerConf{
+		RangeStart:    c.RangeStart,
+		LeaseDuration: c.LeaseDuration,
+		RASLAACOnly:   c.RASLAACOnly,
+		RAAllowSLAAC:  c.RAAllowSLAAC,
+	}
 }
 
 // initContextClients initializes Context clients and related fields.  All
@@ -343,32 +425,24 @@ func initContextClients(
 	workDir string,
 	hc *aghnet.HostsContainer,
 ) (err error) {
-	//lint:ignore SA1019 Migration is not over.
-	config.DHCP.WorkDir = workDir
-	config.DHCP.DataDir = filepath.Join(workDir, dataDir)
-	config.DHCP.HTTPReg = httpReg
-	config.DHCP.CommandConstructor = executil.SystemCommandConstructor{}
-	config.DHCP.Logger = logger.With(slogutil.KeyPrefix, "dhcpd")
-	config.DHCP.ConfModifier = confModifier
-
-	globalContext.dhcpServer, err = dhcpd.Create(ctx, config.DHCP)
+	serverConf := dhcpConfigToInternal(config.DHCP, logger, confModifier, httpReg, workDir)
+	globalContext.dhcpServer, err = dhcpd.Create(ctx, serverConf)
 	if globalContext.dhcpServer == nil || err != nil {
-		// TODO(a.garipov): There are a lot of places in the code right
-		// now which assume that the DHCP server can be nil despite this
-		// condition.  Inspect them and perhaps rewrite them to use
-		// Enabled() instead.
-		return fmt.Errorf("initing dhcp: %w", err)
+		// TODO(a.garipov):  There are a lot of places in the code right now
+		// which assume that the DHCP server can be nil despite this condition.
+		// Inspect them and perhaps rewrite them to use Enabled() instead.
+		return fmt.Errorf("initializing dhcp: %w", err)
 	}
 
 	var arpDB arpdb.Interface
 	if config.Clients.Sources.ARP {
-		arpDB = arpdb.New(logger.With(slogutil.KeyError, "arpdb"))
+		arpDB = arpdb.New(logger.With(slogutil.KeyPrefix, "arpdb"))
 	}
 
 	return globalContext.clients.Init(
 		ctx,
 		logger,
-		config.Clients.Persistent,
+		config.Clients,
 		globalContext.dhcpServer,
 		hc,
 		arpDB,
@@ -380,53 +454,50 @@ func initContextClients(
 }
 
 // setPIDFilePath writes the PID value to a file and returns its path, if the
-// PID file option is specified.
-func setPIDFilePath(opts options) (pidFilePath string) {
-	if opts.pidFile != "" && !opts.performUpdate && writePIDFile(opts.pidFile) {
+// PID file is required.  l must not be nil.
+func setPIDFilePath(ctx context.Context, l *slog.Logger, opts options) (pidFilePath string) {
+	if pidFileRequired(opts) && writePIDFile(ctx, l, opts.pidFile) {
 		pidFilePath = opts.pidFile
 	}
 
 	return pidFilePath
 }
 
-// setupBindOpts overrides bind host/port from the opts.
+// pidFileRequired returns true if the PID file is required.
+func pidFileRequired(opts options) (ok bool) {
+	return opts.pidFile != "" &&
+		!opts.performUpdate &&
+		!opts.checkConfig &&
+		(opts.serviceControlAction == "" ||
+			opts.serviceControlAction == "run")
+}
+
+// setupBindOpts overrides the bind address from opts, if any.
 func setupBindOpts(opts options) (err error) {
 	bindAddr := opts.bindAddr
-	if bindAddr != (netip.AddrPort{}) {
-		config.HTTPConfig.Address = bindAddr
-
-		if config.HTTPConfig.Address.Port() != 0 {
-			err = checkPorts()
-			if err != nil {
-				// Don't wrap the error, because it's informative enough as is.
-				return err
-			}
-		}
-
+	if bindAddr == (netip.AddrPort{}) {
 		return nil
 	}
 
-	if opts.bindPort != 0 {
-		config.HTTPConfig.Address = netip.AddrPortFrom(
-			config.HTTPConfig.Address.Addr(),
-			opts.bindPort,
-		)
-
-		err = checkPorts()
+	config.HTTPConfig.Address = bindAddr
+	if config.HTTPConfig.Address.Port() != 0 {
+		err = validateConfigPorts(config)
 		if err != nil {
 			// Don't wrap the error, because it's informative enough as is.
 			return err
 		}
 	}
 
-	if opts.bindHost.IsValid() {
-		config.HTTPConfig.Address = netip.AddrPortFrom(
-			opts.bindHost,
-			config.HTTPConfig.Address.Port(),
-		)
-	}
-
 	return nil
+}
+
+// safeBrowsingResolvers is a slice of static IP addresses of the safebrowsing
+// bootstrap DNS resolvers.
+var safeBrowsingResolvers = upstream.StaticResolver{
+	netip.MustParseAddr("94.140.14.15"),
+	netip.MustParseAddr("94.140.15.16"),
+	netip.MustParseAddr("2a10:50c0::bad1:ff"),
+	netip.MustParseAddr("2a10:50c0::bad2:ff"),
 }
 
 // setupDNSFilteringConf sets up DNS filtering configuration settings.  All
@@ -435,7 +506,7 @@ func setupDNSFilteringConf(
 	ctx context.Context,
 	baseLogger *slog.Logger,
 	conf *filtering.Config,
-	tlsMgr *tlsManager,
+	tlsMgr aghtls.Manager,
 	confModifier agh.ConfigModifier,
 	httpReg aghhttp.Registrar,
 	workDir string,
@@ -471,18 +542,9 @@ func setupDNSFilteringConf(
 	cacheTime := time.Duration(conf.CacheTime) * time.Minute
 
 	upsOpts := &upstream.Options{
-		Logger:  aghslog.NewForUpstream(baseLogger, aghslog.UpstreamTypeService),
-		Timeout: dnsTimeout,
-		Bootstrap: upstream.StaticResolver{
-			// 94.140.14.15.
-			netip.AddrFrom4([4]byte{94, 140, 14, 15}),
-			// 94.140.14.16.
-			netip.AddrFrom4([4]byte{94, 140, 14, 16}),
-			// 2a10:50c0::bad1:ff.
-			netip.AddrFrom16([16]byte{42, 16, 80, 192, 12: 186, 209, 0, 255}),
-			// 2a10:50c0::bad2:ff.
-			netip.AddrFrom16([16]byte{42, 16, 80, 192, 12: 186, 210, 0, 255}),
-		},
+		Logger:    aghslog.NewForUpstream(baseLogger, aghslog.UpstreamTypeService),
+		Timeout:   dnsTimeout,
+		Bootstrap: safeBrowsingResolvers,
 	}
 
 	sbUps, err := upstream.AddressToUpstream(defaultSafeBrowsingServer, upsOpts)
@@ -546,40 +608,12 @@ func setupDNSFilteringConf(
 	logger := baseLogger.With(slogutil.KeyPrefix, safesearch.LogPrefix)
 	conf.SafeSearch, err = safesearch.NewDefault(ctx, &safesearch.DefaultConfig{
 		Logger:         logger,
-		ServicesConfig: conf.SafeSearchConf,
+		ServicesConfig: &conf.SafeSearchConf,
 		CacheSize:      conf.SafeSearchCacheSize,
 		CacheTTL:       cacheTime,
 	})
 	if err != nil {
 		return fmt.Errorf("initializing safesearch: %w", err)
-	}
-
-	return nil
-}
-
-// checkPorts is a helper for ports validation in config.
-func checkPorts() (err error) {
-	tcpPorts := aghalg.UniqChecker[tcpPort]{}
-	addPorts(tcpPorts, tcpPort(config.HTTPConfig.Address.Port()))
-
-	udpPorts := aghalg.UniqChecker[udpPort]{}
-	addPorts(udpPorts, udpPort(config.DNS.Port))
-
-	if config.TLS.Enabled {
-		addPorts(
-			tcpPorts,
-			tcpPort(config.TLS.PortHTTPS),
-			tcpPort(config.TLS.PortDNSOverTLS),
-			tcpPort(config.TLS.PortDNSCrypt),
-		)
-
-		addPorts(udpPorts, udpPort(config.TLS.PortDNSOverQUIC))
-	}
-
-	if err = tcpPorts.Validate(); err != nil {
-		return fmt.Errorf("validating tcp ports: %w", err)
-	} else if err = udpPorts.Validate(); err != nil {
-		return fmt.Errorf("validating udp ports: %w", err)
 	}
 
 	return nil
@@ -636,7 +670,7 @@ type webConfig struct {
 
 	// tlsManager contains the current configuration and state of TLS
 	// encryption. It must not be nil.
-	tlsManager *tlsManager
+	tlsManager aghtls.Manager
 
 	// auth stores web user information and handles authentication.  It must not
 	// be nil.
@@ -762,9 +796,13 @@ func suggestedWebPort(ctx context.Context, l *slog.Logger) (p uint16) {
 	return uint16(v)
 }
 
-func fatalOnError(err error) {
+// fatalOnError logs err and exits with a failure exit code if err is not nil.
+// l must not be nil.
+func fatalOnError(ctx context.Context, l *slog.Logger, err error) {
 	if err != nil {
-		log.Fatal(err)
+		l.ErrorContext(ctx, "fatal error", slogutil.KeyError, err)
+
+		os.Exit(osutil.ExitCodeFailure)
 	}
 }
 
@@ -784,7 +822,7 @@ func run(
 	workDir string,
 	confPath string,
 	pidFilePath string,
-	hc *aghnet.HostsContainer,
+	legacyNoEtcHosts bool,
 ) {
 	aghtls.Init(ctx, baseLogger.With(slogutil.KeyPrefix, "aghtls"))
 
@@ -794,10 +832,16 @@ func run(
 	mux := http.NewServeMux()
 	httpReg := aghhttp.NewDefaultRegistrar(mux, mw.wrap)
 
-	setupContext(ctx, baseLogger, opts, workDir, confPath, isFirstRun)
+	setupContext(ctx, baseLogger, opts, workDir, confPath, isFirstRun, legacyNoEtcHosts)
 
-	err := configureOS(ctx, baseLogger, config)
-	fatalOnError(err)
+	hcEnabled := config.DNS.HostsFileEnabled || config.Clients.Sources.HostsFile
+	hc, hcWatcher, err := newHostsContainer(ctx, baseLogger, hcEnabled)
+	fatalOnError(ctx, baseLogger, err)
+
+	sigHdlr.addHostsContainer(hc, hcWatcher)
+
+	err = configureOS(ctx, baseLogger, config)
+	fatalOnError(ctx, baseLogger, err)
 
 	// Clients package uses filtering package's static data
 	// (filtering.BlockedSvcKnown()), so we have to initialize filtering static
@@ -812,10 +856,10 @@ func run(
 	)
 
 	err = initContextClients(ctx, baseLogger, sigHdlr, confModifier, httpReg, workDir, hc)
-	fatalOnError(err)
+	fatalOnError(ctx, baseLogger, err)
 
-	tlsMgr, err := initTLS(ctx, baseLogger, sigHdlr, confModifier, httpReg)
-	fatalOnError(err)
+	tlsMgr, err := newTLSManager(ctx, baseLogger, sigHdlr, confModifier)
+	fatalOnError(ctx, baseLogger, err)
 
 	err = setupDNSFilteringConf(
 		ctx,
@@ -827,19 +871,23 @@ func run(
 		workDir,
 		hc,
 	)
-	fatalOnError(err)
+	fatalOnError(ctx, baseLogger, err)
 
 	err = setupBindOpts(opts)
-	fatalOnError(err)
+	fatalOnError(ctx, baseLogger, err)
 
-	upd, isCustomURL := initUpdate(ctx, baseLogger, opts, tlsMgr, isFirstRun, workDir, confPath)
+	upd, isCustomURL := initUpdate(ctx, baseLogger, opts, hc, tlsMgr, isFirstRun, workDir, confPath)
 
 	dataDirPath := filepath.Join(workDir, dataDir)
 	err = os.MkdirAll(dataDirPath, aghos.DefaultPermDir)
-	fatalOnError(errors.Annotate(err, "creating DNS data dir at %s: %w", dataDirPath))
+	fatalOnError(
+		ctx,
+		baseLogger,
+		errors.Annotate(err, "creating dns data dir at %q: %w", dataDirPath),
+	)
 
-	auth, err := initUsers(ctx, baseLogger, workDir, mux, opts.glinetMode, glTokenFileRoot)
-	fatalOnError(err)
+	auth, err := initUsers(ctx, baseLogger, workDir, opts.glinetMode, glTokenFileRoot)
+	fatalOnError(ctx, baseLogger, err)
 
 	confModifier.setAuth(auth)
 
@@ -862,19 +910,24 @@ func run(
 	}
 
 	web, err := newWeb(ctx, conf)
-	fatalOnError(err)
+	fatalOnError(ctx, baseLogger, err)
 
 	mw.set(web)
 
 	sigHdlr.addWeb(web)
 
-	tlsMgr.setWebAPI(web)
-
 	statsDir, querylogDir, err := checkStatsAndQuerylogDirs(config, workDir)
-	fatalOnError(err)
+	fatalOnError(ctx, baseLogger, err)
 
 	if !isFirstRun {
-		runDNSServer(ctx, baseLogger, tlsMgr, confModifier, statsDir, querylogDir, httpReg, hc, web.conf.mux)
+		runDNSServer(ctx, baseLogger, tlsMgr, confModifier, statsDir, querylogDir, httpReg, hc)
+
+		doHSrv := newDoHServer(&doHServerConfig{
+			handler: globalContext.dnsServer,
+			logger:  web.baseLogger.With(slogutil.KeyPrefix, "doh_server"),
+			routes:  config.HTTPConfig.DoH.Routes,
+		})
+		web.setDoHServer(doHSrv)
 	}
 
 	if !opts.noPermCheck {
@@ -882,35 +935,34 @@ func run(
 	}
 
 	web.start(ctx)
+	if !isFirstRun && forkupdate.Managed() {
+		go checkUpdateReadiness(config)
+	}
 
 	// Wait for other goroutines to complete their job.
 	<-done
 }
 
 // runDNSServer initializes and starts DNS and DHCP servers if this is not the
-// first run.  httpReg, slogLogger, tlsMgr, confModifier, and mux must not be
-// nil.
+// first run.  httpReg, slogLogger, tlsMgr, and confModifier must not be nil.
 func runDNSServer(
 	ctx context.Context,
 	slogLogger *slog.Logger,
-	tlsMgr *tlsManager,
+	tlsMgr aghtls.Manager,
 	confModifier *defaultConfigModifier,
 	statsDir string,
 	querylogDir string,
 	httpReg *aghhttp.DefaultRegistrar,
 	hc *aghnet.HostsContainer,
-	mux httputil.Router,
 ) {
-	err := initDNS(ctx, slogLogger, tlsMgr, confModifier, httpReg, statsDir, querylogDir, hc, mux)
-	fatalOnError(err)
-
-	tlsMgr.start(ctx)
+	err := initDNS(ctx, slogLogger, tlsMgr, confModifier, httpReg, statsDir, querylogDir, hc)
+	fatalOnError(ctx, slogLogger, err)
 
 	go func() {
-		startErr := startDNSServer()
+		startErr := startDNSServer(ctx)
 		if startErr != nil {
-			closeDNSServer(ctx)
-			fatalOnError(startErr)
+			closeDNSServer(ctx, slogLogger)
+			fatalOnError(ctx, slogLogger, startErr)
 		}
 	}()
 
@@ -922,15 +974,14 @@ func runDNSServer(
 	}
 }
 
-// initTLS initializes TLS manager.  baseLogger, sigHdlr, confModifier, and
-// httpReg must not be nil.
-func initTLS(
+// newTLSManager initializes TLS manager.  baseLogger, sigHdlr, and confModifier
+// must not be nil.
+func newTLSManager(
 	ctx context.Context,
 	baseLogger *slog.Logger,
 	sigHdlr *signalHandler,
 	confModifier *defaultConfigModifier,
-	httpReg *aghhttp.DefaultRegistrar,
-) (tlsMgr *tlsManager, err error) {
+) (tlsMgr aghtls.Manager, err error) {
 	tlsMgrLogger := baseLogger.With(slogutil.KeyPrefix, "tls_manager")
 
 	var watcher aghos.FSWatcher
@@ -942,30 +993,25 @@ func initTLS(
 		watcher = aghos.EmptyFSWatcher{}
 	}
 
-	aghtlsMgr := aghtls.NewDefaultManager(&aghtls.DefaultManagerConfig{
-		Logger:  baseLogger.With(slogutil.KeyPrefix, "aghtls_manager"),
-		Watcher: watcher,
-	})
-	err = aghtlsMgr.Start(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("starting tls manager: %w", err)
-	}
-
-	sigHdlr.addTLSManager(aghtlsMgr)
-
-	tlsMgr, err = newTLSManager(ctx, &tlsManagerConfig{
-		logger:        tlsMgrLogger,
-		confModifier:  confModifier,
-		manager:       aghtlsMgr,
-		httpReg:       httpReg,
-		tlsSettings:   config.TLS,
-		servePlainDNS: config.DNS.ServePlainDNS,
+	tlsMgr, err = aghtls.NewDefaultManager(ctx, &aghtls.DefaultManagerConfig{
+		ExtendedTLSConfig: confFromTLSSettings(&config.TLS),
+		ServePlainDNS:     config.DNS.ServePlainDNS,
+		Logger:            baseLogger.With(slogutil.KeyPrefix, "aghtls_manager"),
+		Watcher:           watcher,
 	})
 	if err != nil {
 		tlsMgrLogger.ErrorContext(ctx, "initializing", slogutil.KeyError, err)
 		confModifier.Apply(ctx)
 	}
 
+	err = tlsMgr.Start(ctx)
+	if err != nil {
+		confModifier.Apply(ctx)
+
+		return nil, fmt.Errorf("starting tls manager: %w", err)
+	}
+
+	sigHdlr.addTLSManager(tlsMgr)
 	confModifier.setTLSManager(tlsMgr)
 
 	return tlsMgr, nil
@@ -977,13 +1023,14 @@ func initUpdate(
 	ctx context.Context,
 	baseLogger *slog.Logger,
 	opts options,
-	tlsMgr *tlsManager,
+	hc *aghnet.HostsContainer,
+	tlsMgr aghtls.Manager,
 	isFirstRun bool,
 	workDir string,
 	confPath string,
 ) (upd *updater.Updater, isCustomURL bool) {
 	execPath, err := os.Executable()
-	fatalOnError(errors.Annotate(err, "getting executable path: %w"))
+	fatalOnError(ctx, baseLogger, errors.Annotate(err, "getting executable path: %w"))
 
 	updLogger := baseLogger.With(slogutil.KeyPrefix, "updater")
 	upd, isCustomURL = newUpdater(
@@ -997,12 +1044,12 @@ func initUpdate(
 
 	// TODO(e.burkov): This could be made earlier, probably as the option's
 	// effect.
-	cmdlineUpdate(ctx, baseLogger, opts, upd, tlsMgr, isFirstRun)
+	cmdlineUpdate(ctx, baseLogger, opts, hc, upd, tlsMgr, isFirstRun)
 
 	if !isFirstRun {
 		// Save the updated config.
 		err = config.write(ctx, baseLogger, nil, nil, workDir, confPath)
-		fatalOnError(err)
+		fatalOnError(ctx, baseLogger, err)
 
 		if config.HTTPConfig.Pprof.Enabled {
 			startPprof(baseLogger, config.HTTPConfig.Pprof.Port)
@@ -1087,13 +1134,12 @@ func checkPermissions(
 }
 
 // initUsers initializes authentication module and clears the [config.Users]
-// field.  baseLogger and mux must not be nil.  glTokenRoot must not be nil if
-// isGLiNet is true.
+// field.  baseLogger must not be nil.  glTokenRoot must not be nil if isGLiNet
+// is true.
 func initUsers(
 	ctx context.Context,
 	baseLogger *slog.Logger,
 	workDir string,
-	mux *http.ServeMux,
 	isGLiNet bool,
 	glTokenRoot *os.Root,
 ) (auth *auth, err error) {
@@ -1109,11 +1155,9 @@ func initUsers(
 	dataDirPath := filepath.Join(workDir, dataDir)
 	auth, err = newAuth(ctx, &authConfig{
 		baseLogger:      baseLogger,
-		mux:             mux,
 		rateLimiter:     rateLimiter,
 		trustedProxies:  netutil.SliceSubnetSet(netutil.UnembedPrefixes(config.DNS.TrustedProxies)),
 		dbFilename:      filepath.Join(dataDirPath, sessionsDBName),
-		doHRoutes:       config.HTTPConfig.DoH.Routes,
 		users:           config.Users,
 		sessionTTL:      time.Duration(config.HTTPConfig.SessionTTL),
 		isGLiNet:        isGLiNet,
@@ -1181,14 +1225,17 @@ func checkNetworkPermissions(ctx context.Context, l *slog.Logger) {
 	l.InfoContext(ctx, "adguard home can bind to port 53")
 }
 
-// Write PID to a file
-func writePIDFile(fn string) bool {
+// writePIDFile writes the PID of the current process to the file at fn.  l
+// must not be nil.
+func writePIDFile(ctx context.Context, l *slog.Logger, fn string) (ok bool) {
 	data := fmt.Sprintf("%d", os.Getpid())
 	err := os.WriteFile(fn, []byte(data), 0o644)
 	if err != nil {
-		log.Error("Couldn't write PID to file %s: %v", fn, err)
+		l.ErrorContext(ctx, "writing pid file", "path", fn, slogutil.KeyError, err)
+
 		return false
 	}
+
 	return true
 }
 
@@ -1244,7 +1291,7 @@ func initWorkingDir(opts options) (workDir string, err error) {
 func cleanup(ctx context.Context, l *slog.Logger, hc *aghnet.HostsContainer) {
 	l.InfoContext(ctx, "stopping adguard home")
 
-	err := stopDNSServer(ctx)
+	err := stopDNSServer(ctx, l)
 	if err != nil {
 		l.ErrorContext(ctx, "stopping dns server", slogutil.KeyError, err)
 	}
@@ -1282,11 +1329,14 @@ func exitWithError() {
 // loadCmdLineOpts reads command line arguments and initializes configuration
 // from them.  If there is an error or an effect, loadCmdLineOpts processes them
 // and exits.
-func loadCmdLineOpts() (opts options) {
-	opts, eff, err := parseCmdOpts(os.Args[0], os.Args[1:])
+//
+// TODO(m.kazantsev):  Consider refactoring the logs so that it resembles
+// AdGuard DNS CLI.
+func loadCmdLineOpts(args []string) (opts options) {
+	opts, eff, err := parseCmdOpts(args[0], args[1:])
 	if err != nil {
-		log.Error("%s", err)
-		printHelp(os.Args[0])
+		log.Printf("error: %s\n", err)
+		printHelp(args[0])
 
 		exitWithError()
 	}
@@ -1294,7 +1344,8 @@ func loadCmdLineOpts() (opts options) {
 	if eff != nil {
 		err = eff()
 		if err != nil {
-			log.Error("%s", err)
+			log.Printf("error: %s\n", err)
+
 			exitWithError()
 		}
 
@@ -1319,28 +1370,31 @@ func printWebAddrs(ctx context.Context, l *slog.Logger, proto, addr string, port
 }
 
 // printHTTPAddresses prints the IP addresses which user can use to access the
-// admin interface.  proto is either [urlutil.SchemeHTTPS] or
-// [urlutil.SchemeHTTP].  l must not be nil.  If proto is [urlutil.SchemeHTTPS],
-// then tlsMgr must not be nil.
-//
-// TODO(s.chzhen):  Implement separate functions for HTTP and HTTPS.
-func printHTTPAddresses(ctx context.Context, l *slog.Logger, proto string, tlsMgr *tlsManager) {
-	var extTLSConf *tlsConfigSettings
-	if tlsMgr != nil {
-		extTLSConf = tlsMgr.extendedTLSConfig()
-	}
-
+// admin interface over HTTP.  l must not be nil.
+func printHTTPAddresses(ctx context.Context, l *slog.Logger) {
 	port := config.HTTPConfig.Address.Port()
-	if proto == urlutil.SchemeHTTPS {
-		port = extTLSConf.PortHTTPS
-	}
 
-	if proto == urlutil.SchemeHTTPS && extTLSConf.ServerName != "" {
-		printWebAddrs(ctx, l, proto, extTLSConf.ServerName, extTLSConf.PortHTTPS)
+	printWebInterfaces(ctx, l, urlutil.SchemeHTTP, port)
+}
+
+// printHTTPSAddresses prints the IP addresses which user can use to access the
+// admin interface over HTTPS.  l and extTLSConf must not be nil.
+func printHTTPSAddresses(ctx context.Context, l *slog.Logger, extTLSConf *aghtls.ExtendedTLSConfig) {
+	port := extTLSConf.PortHTTPS
+
+	if extTLSConf.ServerName != "" {
+		printWebAddrs(ctx, l, urlutil.SchemeHTTPS, extTLSConf.ServerName, extTLSConf.PortHTTPS)
 
 		return
 	}
 
+	printWebInterfaces(ctx, l, urlutil.SchemeHTTPS, port)
+}
+
+// printWebInterfaces prints the web interface addresses for the given proto and
+// port.  proto must be either [urlutil.SchemeHTTPS] or [urlutil.SchemeHTTP].
+// l must not be nil.
+func printWebInterfaces(ctx context.Context, l *slog.Logger, proto string, port uint16) {
 	bindHost := config.HTTPConfig.Address.Addr()
 	if !bindHost.IsUnspecified() {
 		printWebAddrs(ctx, l, proto, bindHost.String(), port)
@@ -1400,8 +1454,9 @@ func cmdlineUpdate(
 	ctx context.Context,
 	l *slog.Logger,
 	opts options,
+	hc *aghnet.HostsContainer,
 	upd *updater.Updater,
-	tlsMgr *tlsManager,
+	tlsMgr aghtls.Manager,
 	isFirstRun bool,
 ) {
 	if !opts.performUpdate {
@@ -1416,14 +1471,15 @@ func cmdlineUpdate(
 	err := initDNSServer(
 		ctx,
 		dnsforward.DNSCreateParams{
-			Logger:            l,
-			TLSConfigProvider: tlsMgr,
+			Logger:      l,
+			TLSManager:  tlsMgr,
+			PrivateNets: parseSubnetSet(config.DNS.PrivateNets),
+			EtcHosts:    hc,
 		},
 		nil,
-		tlsMgr,
 		agh.EmptyConfigModifier{},
 	)
-	fatalOnError(err)
+	fatalOnError(ctx, l, err)
 
 	l.InfoContext(ctx, "performing update via cli")
 
@@ -1441,7 +1497,7 @@ func cmdlineUpdate(
 	}
 
 	err = upd.Update(ctx, isFirstRun)
-	fatalOnError(err)
+	fatalOnError(ctx, l, err)
 
 	err = restartService(ctx, l)
 	if err != nil {

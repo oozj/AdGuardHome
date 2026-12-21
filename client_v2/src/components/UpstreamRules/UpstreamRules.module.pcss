@@ -1,9 +1,26 @@
+.section {
+    width: 100%;
+    min-width: 0;
+    margin: 32px 0 12px;
+
+    @media (max-width: 1023px) {
+        padding: 0 16px;
+    }
+}
+
+.intro {
+    @media (min-width: 1024px) {
+        padding: 0 16px;
+    }
+}
+
 .header {
     display: flex;
-    align-items: flex-start;
+    flex-wrap: wrap;
+    align-items: center;
     justify-content: space-between;
-    gap: 16px;
-    margin-top: 32px;
+    gap: 8px 16px;
+    margin-bottom: 8px;
 }
 
 .description {
@@ -20,6 +37,9 @@
 
 .refreshButton {
     display: inline-flex;
+    flex: none;
+    white-space: nowrap;
+    cursor: pointer;
     align-items: center;
     gap: 8px;
     padding: 6px 0;
@@ -30,15 +50,30 @@
 
 .nameCell {
     display: flex;
+    width: 100%;
     align-items: center;
     justify-content: space-between;
     gap: 12px;
     min-width: 0;
+
+    @media (max-width: 767px) {
+        padding: 8px 0;
+    }
+}
+
+.groupText {
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+
+.section button:focus-visible,
+.nameCell:focus-within {
+    outline: 2px solid var(--default-focus-outline);
+    outline-offset: 2px;
 }
 
 .secondary {
     overflow: hidden;
-    max-width: 320px;
     margin-top: 4px;
     color: var(--default-secondary-text);
     text-overflow: ellipsis;
@@ -51,9 +86,35 @@
 }
 
 .servers {
-    display: block;
-    overflow-wrap: anywhere;
-    white-space: pre-line;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 2px 12px;
+    min-width: 0;
+    justify-content: flex-end;
+
+    span {
+        max-width: 100%;
+        overflow-wrap: anywhere;
+        word-break: normal;
+    }
+
+    @media (min-width: 768px) {
+        justify-content: flex-start;
+    }
+}
+
+.section .rowActions {
+    @media (max-width: 767px) {
+        flex-direction: row;
+        justify-content: flex-end;
+        gap: 4px;
+
+        button {
+            width: 40px;
+            height: 40px;
+            justify-content: center;
+        }
+    }
 }
 
 .empty {

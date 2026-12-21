@@ -6,9 +6,25 @@
 
     @media (min-width: 1024px) {
         padding: 0;
-        flex-direction: row;
-        align-items: center;
     }
+}
+
+.heading {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 12px;
+    align-items: center;
+    justify-content: space-between;
+}
+
+.nodeSelect {
+    width: min(100%, 224px);
+}
+
+.missing {
+    flex-basis: 100%;
+    overflow-wrap: anywhere;
+    color: var(--default-secondary-text);
 }
 
 .title {

@@ -72,6 +72,29 @@ func TestQLogReader(t *testing.T) {
 	}
 }
 
+func TestQLogReader_SeekRecordFromMemory(t *testing.T) {
+	ctx := testutil.ContextWithTimeout(t, testTimeout)
+	r := newTestQLogReader(t, 2, 10)
+	require.NoError(t, r.SeekStart())
+	newest, err := r.ReadNext()
+	require.NoError(t, err)
+	previous, err := r.ReadNext()
+	require.NoError(t, err)
+	ts := time.Unix(0, readQLogTimestamp(ctx, testLogger, newest))
+
+	// A cursor still in memory must leave the first disk record unread.
+	require.NoError(t, r.seekRecord(ctx, ts.Add(time.Hour)))
+	got, err := r.ReadNext()
+	require.NoError(t, err)
+	assert.Equal(t, newest, got)
+
+	// A cursor already on disk must skip its own record.
+	require.NoError(t, r.seekRecord(ctx, ts))
+	got, err = r.ReadNext()
+	require.NoError(t, err)
+	assert.Equal(t, previous, got)
+}
+
 func TestQLogReader_Seek(t *testing.T) {
 	r := newTestQLogReader(t, 2, 10000)
 	ctx := testutil.ContextWithTimeout(t, testTimeout)
@@ -115,7 +138,7 @@ func TestQLogReader_Seek(t *testing.T) {
 			ts, err := time.Parse(time.RFC3339Nano, tc.time)
 			require.NoError(t, err)
 
-			err = r.seekTS(ctx, ts.UnixNano())
+			_, err = r.seekTS(ctx, ts.UnixNano())
 			assert.ErrorIs(t, err, tc.want)
 		})
 	}

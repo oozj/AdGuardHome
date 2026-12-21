@@ -6,6 +6,7 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"slices"
 
 	"github.com/AdguardTeam/golibs/errors"
 	"github.com/AdguardTeam/golibs/logutil/slogutil"
@@ -62,10 +63,12 @@ func newQLogReader(ctx context.Context, logger *slog.Logger, files []string) (*q
 
 // seekTS performs binary search of a query log record with the specified
 // timestamp.  If the record is found, it sets qLogReader's position to point
-// to that line, so that the next ReadNext call returned this line.
-func (r *qLogReader) seekTS(ctx context.Context, timestamp int64) (err error) {
-	for i := len(r.qFiles) - 1; i >= 0; i-- {
-		q := r.qFiles[i]
+// to that line, so that the next ReadNext call returns this line.  When the
+// timestamp is newer than the file, exact is false and the first record
+// is already older than the cursor.
+func (r *qLogReader) seekTS(ctx context.Context, timestamp int64) (exact bool, err error) {
+	for i, q := range slices.Backward(r.qFiles) {
+
 		_, _, err = q.seekTS(ctx, r.logger, timestamp)
 		if err != nil {
 			if errors.Is(err, errTSTooEarly) {
@@ -75,13 +78,14 @@ func (r *qLogReader) seekTS(ctx context.Context, timestamp int64) (err error) {
 
 				continue
 			} else if errors.Is(err, errTSTooLate) {
-				// Just seek to the start then.  timestamp is probably between
-				// the end of the previous one and the start of this one.
-				return r.SeekStart()
+				r.currentFile = i
+				_, err = q.SeekStart()
+
+				return false, err
 			} else if errors.Is(err, errTSNotFound) {
-				return err
+				return false, err
 			} else {
-				return fmt.Errorf("seekts: file at index %d: %w", i, err)
+				return false, fmt.Errorf("seekts: file at index %d: %w", i, err)
 			}
 		}
 
@@ -90,14 +94,14 @@ func (r *qLogReader) seekTS(ctx context.Context, timestamp int64) (err error) {
 		// qLogFile.
 		r.currentFile = i
 
-		return nil
+		return true, nil
 	}
 
 	if err != nil {
-		return fmt.Errorf("seekts: %w", err)
+		return false, fmt.Errorf("seekts: %w", err)
 	}
 
-	return nil
+	return false, nil
 }
 
 // SeekStart changes the current position to the end of the newest file.
