@@ -153,7 +153,10 @@ func (s *configSyncService) handleRollout(w http.ResponseWriter, r *http.Request
 	}
 	nodes, role := s.nodes()
 	s.conf.RLock()
-	allowed := len(s.conf.Users) > 0 && len(nodes) == len(s.conf.ConfigSync.Peers)+1
+	// initUsers transfers the account list to the authentication service.
+	// Require a real session or Basic Auth identity, including on userless installations.
+	user, signedIn := webUserFromContext(r.Context())
+	allowed := signedIn && user != nil && len(nodes) == len(s.conf.ConfigSync.Peers)+1
 	s.conf.RUnlock()
 	if !allowed || role != configsync.RolePrimary || !forkupdate.Managed() || !updateReady.Load() || s.rolling() || installing.Load() {
 		w.WriteHeader(409)
