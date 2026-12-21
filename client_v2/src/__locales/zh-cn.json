@@ -14,7 +14,7 @@
   "cluster_primary_required": "请在主服务器的“设置 → 在线更新”中管理节点版本。",
   "cluster_update": "单独更新",
   "cluster_update_all": "更新全部",
-  "cluster_order": "仅使用 oozj/AdGuardHome 的稳定版。单独更新只影响所选节点。更新全部时按列表顺序逐台更新从服务器，最后更新主服务器，任一节点失败即停止。",
+  "cluster_order": "主服务器核验 oozj/AdGuardHome 的稳定版。任一支持共享的节点都可下载，同一系统和架构共用安装包。单独更新只影响所选节点。更新全部时按顺序更新从服务器，最后更新主服务器，失败即停。",
   "cluster_latest": "最新稳定版 %version%",
   "cluster_no_release": "未能验证稳定版，请刷新重试。",
   "cluster_running": "正在将 %node% 更新至 %version%…",

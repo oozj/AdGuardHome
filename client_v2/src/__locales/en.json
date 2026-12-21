@@ -14,7 +14,7 @@
   "cluster_primary_required": "Manage node versions under Settings → Online updates on the primary server.",
   "cluster_update": "Update this server",
   "cluster_update_all": "Update all",
-  "cluster_order": "Use stable releases from oozj/AdGuardHome. Update one server independently or update all secondaries in order, then the primary. A failure stops the rollout.",
+  "cluster_order": "The primary verifies stable releases from oozj/AdGuardHome. Nodes share packages by platform. Update one server independently or update all secondaries in order, then the primary. A failure stops the rollout.",
   "cluster_latest": "Latest stable release %version%",
   "cluster_no_release": "Could not verify a stable release. Refresh to retry.",
   "cluster_running": "Updating %node% to %version%…",

@@ -101,10 +101,23 @@ The primary waits for each secondary to return with the requested version
 and working DNS before continuing. It updates itself last. A failure stops
 the batch. Versions already at the target are skipped.
 
-Each server downloads its own binary from the stable GitHub release of
-`oozj/AdGuardHome`, verifies GitHub's SHA-256 digest, checks configuration,
-and starts the candidate under a local launcher. The launcher retains the
-prior version while it checks startup. A failed start restores the previous
+The primary checks the stable release from `oozj/AdGuardHome` over HTTPS.
+When its route is unavailable, a paired secondary can relay that connection.
+The primary still verifies GitHub's certificate and release metadata.
+If a download is slow or fails, other nodes can supply the package, including
+for a different target architecture. The primary verifies the first complete
+package against GitHub's SHA-256 digest and reuses it for the rest of that
+rollout on the same platform. Temporary downloads are discarded automatically.
+
+Paired recipients check the transfer against the primary's authenticated
+instructions without contacting GitHub. They check the binary version and
+configuration before starting the candidate. Protect pairing links as
+administrator credentials. Use HTTPS or a trusted private network for
+pairing and configuration sync. Both sides need v1.0.2-custom.3 or later
+for sharing. Older nodes use their original direct downloader.
+
+The launcher retains the prior version while it checks startup.
+A failed start restores the previous
 configuration and executable. Keep an independent backup before upgrades.
 The container image tag stays unchanged during in-app updates.
 

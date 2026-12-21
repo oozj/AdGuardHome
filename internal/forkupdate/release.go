@@ -64,13 +64,13 @@ type Image struct {
 	Size   int64
 }
 
-func get(ctx context.Context, url string, asset bool) (io.ReadCloser, error) {
+func get(ctx context.Context, url string, asset bool, transport http.RoundTripper) (io.ReadCloser, error) {
 	req, err := http.NewRequestWithContext(ctx, "GET", url, nil)
 	if err != nil {
 		return nil, invalid
 	}
 	req.Header.Set("User-Agent", "AdGuardHome-fork-updater")
-	c := &http.Client{CheckRedirect: func(r *http.Request, via []*http.Request) error {
+	c := &http.Client{Transport: transport, CheckRedirect: func(r *http.Request, via []*http.Request) error {
 		if !asset || len(via) > 3 || r.URL.Scheme != "https" || r.URL.User != nil ||
 			(r.URL.Host != "release-assets.githubusercontent.com" && r.URL.Host != "objects.githubusercontent.com") {
 			return invalid
@@ -88,21 +88,59 @@ func get(ctx context.Context, url string, asset bool) (io.ReadCloser, error) {
 	return resp.Body, nil
 }
 
-func assetName() string { return "AdGuardHome-" + runtime.GOOS + "-" + runtime.GOARCH }
-func assetURL(tag string) string {
-	return "https://github.com/" + repo + "/releases/download/" + tag + "/" + assetName()
+func Platform() string { return runtime.GOOS + "-" + runtime.GOARCH }
+
+func ValidPlatform(platform string) bool {
+	switch platform {
+	case "linux-amd64", "linux-arm64", "darwin-arm64":
+		return true
+	}
+	return false
 }
 
-// Latest trusts only GitHub's HTTPS metadata for this repository.  Never
-// accept a download URL or digest supplied by a peer or the web client.
+func assetURL(tag, platform string) string {
+	return "https://github.com/" + repo + "/releases/download/" + tag + "/AdGuardHome-" + platform
+}
+
+// OpenAsset accepts no external URL. A node may fetch for another platform.
+func OpenAsset(ctx context.Context, tag, platform string) (io.ReadCloser, error) {
+	if parts(tag, true) == nil || !ValidPlatform(platform) {
+		return nil, invalid
+	}
+	return get(ctx, assetURL(tag, platform), true, nil)
+}
+
+type Release struct {
+	Tag    string
+	Assets map[string]Image
+}
+
 func Latest(ctx context.Context) (Image, error) {
-	ctx, cancel := context.WithTimeout(ctx, 12*time.Second)
-	defer cancel()
-	body, err := get(ctx, index, false)
+	rel, err := Catalog(ctx, nil)
 	if err != nil {
 		return Image{}, err
 	}
+	im, ok := rel.Assets[Platform()]
+	if !ok {
+		return Image{}, invalid
+	}
+	return im, nil
+}
+
+// Catalog always checks github.com over HTTPS. A custom transport may
+// change the network path, never the URL or certificate verification.
+func Catalog(ctx context.Context, transport http.RoundTripper) (Release, error) {
+	ctx, cancel := context.WithTimeout(ctx, 12*time.Second)
+	defer cancel()
+	body, err := get(ctx, index, false, transport)
+	if err != nil {
+		return Release{}, err
+	}
 	defer body.Close()
+	return decodeCatalog(body)
+}
+
+func decodeCatalog(body io.Reader) (Release, error) {
 	var r struct {
 		Tag               string `json:"tag_name"`
 		Draft, Prerelease bool
@@ -113,15 +151,27 @@ func Latest(ctx context.Context) (Image, error) {
 		}
 	}
 	if json.NewDecoder(io.LimitReader(body, 1<<20)).Decode(&r) != nil || r.Draft || r.Prerelease || parts(r.Tag, true) == nil {
-		return Image{}, invalid
+		return Release{}, invalid
 	}
+	rel := Release{Tag: r.Tag, Assets: make(map[string]Image)}
 	for _, a := range r.Assets {
-		digest, ok := strings.CutPrefix(a.Digest, "sha256:")
-		if a.Name == assetName() && a.URL == assetURL(r.Tag) && a.State == "uploaded" && a.Size > 0 && a.Size < maxSize && ok && digestPattern.MatchString(digest) {
-			return Image{Tag: r.Tag, Digest: digest, Size: a.Size}, nil
+		platform := strings.TrimPrefix(a.Name, "AdGuardHome-")
+		if a.Name == platform || !ValidPlatform(platform) {
+			continue
 		}
+		digest, ok := strings.CutPrefix(a.Digest, "sha256:")
+		if a.URL != assetURL(r.Tag, platform) || a.State != "uploaded" || a.Size <= 0 || a.Size >= maxSize || !ok || !digestPattern.MatchString(digest) {
+			return Release{}, invalid
+		}
+		if _, duplicate := rel.Assets[platform]; duplicate {
+			return Release{}, invalid
+		}
+		rel.Assets[platform] = Image{Tag: r.Tag, Digest: digest, Size: a.Size}
 	}
-	return Image{}, invalid
+	if len(rel.Assets) == 0 {
+		return Release{}, invalid
+	}
+	return rel, nil
 }
 
 func (im Image) verify(dir string) (string, error) {
@@ -179,32 +229,44 @@ func Stage(ctx context.Context, work, config, current, target string) error {
 	if im.Tag != target {
 		return invalid
 	}
+	body, err := OpenAsset(ctx, target, Platform())
+	if err != nil {
+		return err
+	}
+	defer body.Close()
+	return StageStream(ctx, work, config, current, im, body)
+}
+
+// StageStream receives a package authorized by the primary. Check the exact
+// bytes against its authenticated descriptor before executing anything.
+func StageStream(ctx context.Context, work, config, current string, im Image, body io.Reader) error {
+	target := im.Tag
+	if !Managed() || !Newer(target, current) {
+		return invalid
+	}
 	dir := directory(work)
-	if err = os.MkdirAll(dir, 0700); err != nil {
+	if err := os.MkdirAll(dir, 0700); err != nil {
 		return err
 	}
 	info, err := os.Lstat(dir)
 	if err != nil || !info.IsDir() || info.Mode().Perm()&0022 != 0 {
 		return errors.New("unsafe update directory")
 	}
-	body, err := get(ctx, assetURL(target), true)
-	if err != nil {
-		return err
-	}
-	defer body.Close()
 	f, err := os.CreateTemp(dir, ".download-*")
 	if err != nil {
 		return err
 	}
 	defer os.Remove(f.Name())
-	hash := sha256.New()
-	n, err := io.Copy(io.MultiWriter(f, hash), io.LimitReader(body, im.Size+1))
+	err = copyVerified(f, body, im)
 	if err == nil {
 		err = f.Sync()
 	}
 	closeErr := f.Close()
-	if err != nil || closeErr != nil || n != im.Size || fmt.Sprintf("%x", hash.Sum(nil)) != im.Digest {
-		return invalid
+	if err != nil {
+		return err
+	}
+	if closeErr != nil {
+		return closeErr
 	}
 	if err = os.Chmod(f.Name(), 0700); err != nil {
 		return err
@@ -220,8 +282,11 @@ func Stage(ctx context.Context, work, config, current, target string) error {
 		}
 	}()
 	out, err := exec.CommandContext(ctx, path, "--version").Output()
-	if err != nil || strings.TrimSpace(string(out)) != "AdGuard Home, version "+target {
-		return invalid
+	if err != nil {
+		return fmt.Errorf("starting candidate: %w", err)
+	}
+	if strings.TrimSpace(string(out)) != "AdGuard Home, version "+target {
+		return errors.New("unexpected embedded release version")
 	}
 	conf, err := os.ReadFile(config)
 	if err != nil {

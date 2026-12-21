@@ -1,7 +1,7 @@
 Based on AdGuard Home v1.0.2.
 
-- Open **Settings → Online updates** immediately after DHCP to check versions or install a stable release.
-- **Configuration sync** now handles pairing and synchronization only.
-- On the primary server, choose one node or update all secondaries in order, followed by the primary. A failure stops the rollout.
+- A paired server can download the update for the group, even when the primary cannot reach GitHub directly.
+- The primary validates the package against the stable release and shares one verified copy per operating system and architecture in a rollout.
+- Keep the existing single-node and sequential updates. Helping with a download does not change which nodes are upgraded.
 
-When upgrading from v1.0.2-custom.1, start the update under **Settings → Configuration sync**. Reload the interface after the server restarts to see the new menu. Keep your configuration and working directories mounted.
+Both the primary and participating secondaries must run v1.0.2-custom.3 or later to share packages. Earlier versions still need a direct download or a one-time manual upgrade. Keep configuration and working directories mounted and private.

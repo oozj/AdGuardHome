@@ -12,6 +12,7 @@ import (
 	"github.com/AdguardTeam/AdGuardHome/internal/aghhttp"
 	"github.com/AdguardTeam/AdGuardHome/internal/cluster"
 	"github.com/AdguardTeam/AdGuardHome/internal/configsync"
+	"github.com/AdguardTeam/AdGuardHome/internal/forkupdate"
 	"github.com/AdguardTeam/AdGuardHome/internal/version"
 )
 
@@ -31,11 +32,13 @@ func (s *configSyncService) registerCluster(reg aghhttp.Registrar, mux *http.Ser
 	}
 	mux.Handle(cluster.ReadPath, cluster.Receiver(token, readLocalPage))
 	mux.Handle(cluster.UpdatePath, cluster.InstallReceiver(token, s.acceptInstall))
+	mux.Handle(cluster.PackagePath, cluster.Packages(token, s.servePackage))
 }
 
 func readLocalPage(ctx context.Context, q cluster.Request) (cluster.Reply, error) {
 	res := cluster.Reply{Version: version.Version()}
 	if q.Limit == 0 {
+		res.Platform = forkupdate.Platform()
 		res.Healthy = updateReady.Load() && isRunning()
 		res.Instance = instanceID
 		res.Failed = installFailed.Load()

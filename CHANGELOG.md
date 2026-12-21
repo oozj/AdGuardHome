@@ -17,6 +17,13 @@ The information about older versions may be migrated into a separate document in
 
 ## [Unreleased]
 
+### Shared updates
+
+- A paired server can supply a stable release package when the primary's
+  download is slow or unavailable. Reuse verified packages by platform.
+- Verify release metadata on the primary and transfer packages to paired
+  recipients without requiring separate internet access on every node.
+
 <!--
 ## [v1.1.0] – TBA
 

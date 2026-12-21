@@ -294,7 +294,7 @@ func (web *webAPI) registerAuthHandlers() {
 
 // isPublicResource returns true if p is a path to a public resource.
 func isPublicResource(p string) (ok bool) {
-	if p == configsync.ReceivePath || p == cluster.ReadPath || p == cluster.UpdatePath {
+	if p == configsync.ReceivePath || p == cluster.ReadPath || p == cluster.UpdatePath || p == cluster.PackagePath {
 		return true
 	}
 

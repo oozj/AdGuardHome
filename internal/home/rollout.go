@@ -6,11 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/AdguardTeam/AdGuardHome/internal/cluster"
-	"github.com/AdguardTeam/AdGuardHome/internal/configsync"
-	"github.com/AdguardTeam/AdGuardHome/internal/forkupdate"
-	"github.com/AdguardTeam/AdGuardHome/internal/version"
-	"github.com/miekg/dns"
+	"io"
 	"net/http"
 	"net/netip"
 	"os"
@@ -18,6 +14,12 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/AdguardTeam/AdGuardHome/internal/cluster"
+	"github.com/AdguardTeam/AdGuardHome/internal/configsync"
+	"github.com/AdguardTeam/AdGuardHome/internal/forkupdate"
+	"github.com/AdguardTeam/AdGuardHome/internal/version"
+	"github.com/miekg/dns"
 )
 
 var (
@@ -111,12 +113,12 @@ func inOrder(nodes []cluster.Node, id string, step func(cluster.Node) error) err
 }
 
 func (s *configSyncService) handleLatest(w http.ResponseWriter, r *http.Request) {
-	_, role := s.nodes()
+	nodes, role := s.nodes()
 	if role != configsync.RolePrimary {
 		w.WriteHeader(409)
 		return
 	}
-	im, err := forkupdate.Latest(r.Context())
+	im, err := s.releaseCatalog(r.Context(), nodes)
 	if err != nil {
 		http.Error(w, "Release unavailable", 502)
 		return
@@ -166,7 +168,7 @@ func (s *configSyncService) handleRollout(w http.ResponseWriter, r *http.Request
 		w.WriteHeader(400)
 		return
 	}
-	target, err := forkupdate.Latest(r.Context())
+	target, err := s.releaseCatalog(r.Context(), nodes)
 	if err != nil || target.Tag != req.Target {
 		http.Error(w, "Release unavailable or changed", 409)
 		return
@@ -181,13 +183,15 @@ func (s *configSyncService) handleRollout(w http.ResponseWriter, r *http.Request
 	os.Remove(s.progressFile())
 	go func() {
 		defer s.syncMu.Unlock()
+		packages := &rolloutPackages{nodes: nodes, release: target, files: make(map[string]*os.File)}
+		defer packages.close()
 		err := inOrder(nodes, req.Node, func(n cluster.Node) error {
 			s.rollout.mu.Lock()
 			s.rollout.progress.Node = n.ID
 			s.rollout.mu.Unlock()
-			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+			ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
 			defer cancel()
-			return s.updateOne(ctx, n, target.Tag)
+			return s.updateOne(ctx, n, packages)
 		})
 		s.rollout.mu.Lock()
 		defer s.rollout.mu.Unlock()
@@ -202,7 +206,8 @@ func (s *configSyncService) handleRollout(w http.ResponseWriter, r *http.Request
 	_ = json.NewEncoder(w).Encode(map[string]string{"state": "running"})
 }
 
-func (s *configSyncService) updateOne(ctx context.Context, n cluster.Node, target string) error {
+func (s *configSyncService) updateOne(ctx context.Context, n cluster.Node, packages *rolloutPackages) error {
+	target := packages.release.Tag
 	res, err := s.readNode(ctx, n, cluster.Request{})
 	if err != nil || !res.Healthy || res.Instance == "" {
 		return unavailable
@@ -213,7 +218,18 @@ func (s *configSyncService) updateOne(ctx context.Context, n cluster.Node, targe
 	if !forkupdate.Newer(target, res.Version) {
 		return errors.New("incompatible version")
 	}
+	var im forkupdate.Image
+	var file *os.File
+	if res.Platform != "" {
+		im, file, err = packages.get(ctx, s, res.Platform)
+		if err != nil {
+			return err
+		}
+	}
 	if n.ID == "local" {
+		if file == nil {
+			return unavailable
+		}
 		if !installing.CompareAndSwap(false, true) {
 			return unavailable
 		}
@@ -223,12 +239,17 @@ func (s *configSyncService) updateOne(ctx context.Context, n cluster.Node, targe
 			installing.Store(false)
 			return err
 		}
-		if err = s.install(ctx, target); err != nil {
+		if err = s.stageShared(ctx, im, io.NewSectionReader(file, 0, im.Size)); err != nil {
 			os.Remove(s.progressFile())
 		}
 		return err
 	}
-	_, err = cluster.Install(ctx, s.httpClient, n, cluster.Request{Target: target, Instance: res.Instance})
+	if res.Platform == "" {
+		// Nodes from older releases still use the direct-download protocol.
+		_, err = cluster.Install(ctx, s.httpClient, n, cluster.Request{Target: target, Instance: res.Instance})
+	} else {
+		err = s.pushPackage(ctx, n, res, im, file)
+	}
 	if err != nil {
 		return err
 	}
@@ -270,6 +291,10 @@ func (s *configSyncService) acceptInstall(_ context.Context, q cluster.Request) 
 
 func (s *configSyncService) install(ctx context.Context, target string) error {
 	err := forkupdate.Stage(ctx, s.workDir, s.confPath, version.Version(), target)
+	return s.finishStage(err)
+}
+
+func (s *configSyncService) finishStage(err error) error {
 	if err != nil {
 		installFailed.Store(true)
 		installing.Store(false)

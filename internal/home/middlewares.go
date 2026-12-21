@@ -5,8 +5,9 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/AdguardTeam/golibs/httphdr"
+	"github.com/AdguardTeam/AdGuardHome/internal/cluster"
 	"github.com/AdguardTeam/AdGuardHome/internal/configsync"
+	"github.com/AdguardTeam/golibs/httphdr"
 	"github.com/AdguardTeam/golibs/ioutil"
 	"github.com/c2h5oh/datasize"
 )
@@ -43,6 +44,9 @@ func expectsLargerRequests(r *http.Request) (ok bool) {
 }
 
 func requestBodySizeLimit(r *http.Request) (limit datasize.ByteSize) {
+	if r.URL.Path == cluster.PackagePath {
+		return cluster.MaxPackage
+	}
 	if r.URL.Path == configsync.ReceivePath {
 		return configSyncReqBodySzLim
 	}

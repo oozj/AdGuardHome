@@ -1,4 +1,4 @@
-// Package cluster implements read-only queries against paired DNS servers.
+// Package cluster implements authenticated operations between paired DNS servers.
 package cluster
 
 import (
@@ -31,6 +31,7 @@ type Request struct {
 }
 
 type Reply struct {
+	Platform string    `json:"package_platform,omitempty"`
 	Instance string    `json:"instance,omitempty"`
 	Healthy  bool      `json:"healthy,omitempty"`
 	Failed   bool      `json:"failed,omitempty"`
