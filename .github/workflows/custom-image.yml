@@ -12,7 +12,9 @@ concurrency:
   cancel-in-progress: false
 jobs:
   release:
-    if: github.repository == 'oozj/AdGuardHome'
+    if: >-
+      github.repository == 'oozj/AdGuardHome' &&
+      (github.event_name == 'workflow_dispatch' || startsWith(github.event.head_commit.message, 'release:'))
     outputs:
       version: ${{ steps.version.outputs.version }}
     runs-on: ubuntu-latest
@@ -30,24 +32,46 @@ jobs:
           [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-custom\.[1-9][0-9]*$ ]]
           existing=$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$tag" \
             --jq ".[] | select(.ref == \"refs/tags/$tag\") | .object.sha")
-          [[ -z "$existing" || "$existing" == "$GITHUB_SHA" ]]
+          if [[ -n "$existing" ]]; then
+            [[ "$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)" == "$tag" ]]
+            echo "reuse=true" >> "$GITHUB_OUTPUT"
+          fi
+          echo "source=${existing:-$GITHUB_SHA}" >> "$GITHUB_OUTPUT"
           echo "version=$tag" >> "$GITHUB_OUTPUT"
           echo "VERSION=$tag" >> "$GITHUB_ENV"
+      - name: Verify and reuse published release assets
+        if: steps.version.outputs.reuse == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE: ${{ steps.version.outputs.source }}
+        run: |
+          mkdir dist
+          gh release download "$VERSION" --dir dist --pattern 'AdGuardHome-linux-*'
+          gh api "repos/$GITHUB_REPOSITORY/releases/tags/$VERSION" \
+            --jq '.assets[] | select(.name=="AdGuardHome-linux-amd64" or .name=="AdGuardHome-linux-arm64") | (.digest | sub("^sha256:";"")) + "  dist/" + .name' > checksums
+          [[ $(wc -l < checksums) == 2 ]]
+          sha256sum -c checksums
+          gh api -H 'Accept: application/vnd.github.raw+json' \
+            "repos/$GITHUB_REPOSITORY/contents/docker/custom.Dockerfile?ref=$SOURCE" > dist/Dockerfile
       - uses: actions/setup-go@v6
+        if: steps.version.outputs.reuse != 'true'
         with:
           go-version-file: go.mod
       - uses: actions/setup-node@v5
+        if: steps.version.outputs.reuse != 'true'
         with:
           node-version: 24
           cache: npm
           cache-dependency-path: client_v2/package-lock.json
       - name: Build web application
+        if: steps.version.outputs.reuse != 'true'
         working-directory: client_v2
         run: |
           npm ci --no-audit --no-fund
           npm run typecheck
           npm run build-prod
       - name: Test and build release assets
+        if: steps.version.outputs.reuse != 'true'
         run: |
           go test ./internal/{cluster,configsync,dnsforward,forkupdate,home,querylog,upstreamrules}
           mkdir -p dist
@@ -75,10 +99,11 @@ jobs:
           push: true
           tags: |
             ghcr.io/oozj/adguardhome:${{ env.VERSION }}
-            ghcr.io/oozj/adguardhome:sha-${{ github.sha }}
+            ghcr.io/oozj/adguardhome:sha-${{ steps.version.outputs.source }}
             docker.io/${{ secrets.DOCKERHUB_USERNAME }}/adguardhome:${{ env.VERSION }}
-            docker.io/${{ secrets.DOCKERHUB_USERNAME }}/adguardhome:sha-${{ github.sha }}
+            docker.io/${{ secrets.DOCKERHUB_USERNAME }}/adguardhome:sha-${{ steps.version.outputs.source }}
       - name: Publish release
+        if: steps.version.outputs.reuse != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
