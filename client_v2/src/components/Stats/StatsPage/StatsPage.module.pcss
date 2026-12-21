@@ -170,15 +170,16 @@
     gap: 12px;
 }
 
-.mobileSort {
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
-    padding-bottom: 8px;
-}
+.searchLine {
+    order: 2;
 
-.mobileSortLabel {
-    color: var(--default-description-text);
+    @media (min-width: 1024px) {
+        display: contents;
+    }
+
+    .mobileSort {
+        flex-basis: min(45%, 256px);
+    }
 }
 
 .mobileCards {

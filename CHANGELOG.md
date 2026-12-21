@@ -17,6 +17,15 @@ The information about older versions may be migrated into a separate document in
 
 ## [Unreleased]
 
+## [v1.0.2-custom.5]
+
+### Changed
+
+- The query log places the node selector beside the search field, with
+  unavailable nodes listed separately. On narrow screens, status, reason
+  and refresh share the next row.
+- Mobile statistics pages place sorting and search side by side.
+
 ## [v1.0.2-custom.4]
 
 ### Changed

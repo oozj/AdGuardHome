@@ -1,9 +1,8 @@
 Based on AdGuard Home v1.0.2.
 
-- The online updates page now marks each server that already runs the latest verified version as **Up to date**.
+- Filter query logs by node and search term in the same row.
+- Keep the list of unavailable nodes separate from the search controls.
+- On narrow screens, keep the node selector beside search and put status, reason and refresh on the next row.
+- Find sorting beside search on mobile statistics pages.
 
-- A paired server can download the update for the group, even when the primary cannot reach GitHub directly.
-- The primary validates the package against the stable release and shares one verified copy per operating system and architecture in a rollout.
-- Keep the existing single-node and sequential updates. Helping with a download does not change which nodes are upgraded.
-
-Both the primary and participating secondaries must run v1.0.2-custom.3 or later to share packages. Earlier versions still need a direct download or a one-time manual upgrade. Keep configuration and working directories mounted and private.
+This release changes the interface only. Existing DNS settings, pairing and update behavior are unchanged.

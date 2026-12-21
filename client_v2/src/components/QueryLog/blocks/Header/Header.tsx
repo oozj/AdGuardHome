@@ -3,6 +3,7 @@ import cn from 'clsx';
 
 import intl from 'panel/common/intl';
 import theme from 'panel/lib/theme';
+import searchRow from 'panel/common/controls/SearchRow.module.pcss';
 import { Input } from 'panel/common/controls/Input';
 import { Button } from 'panel/common/ui/Button';
 import { Icon } from 'panel/common/ui/Icon';
@@ -180,20 +181,6 @@ export const Header = (props: Props) => {
                 <h1 class={cn(theme.layout.title, theme.title.h4, theme.title.h3_tablet, s.title)}>
                     {intl.getMessage('query_log')}
                 </h1>
-                <Show when={nodeOptions().length}>
-                    <div class={s.nodeSelect}>
-                        <Select
-                            size="responsive"
-                            options={nodeOptions()}
-                            value={
-                                nodeOptions().find((n) => n.value === queryLogsState.node) ||
-                                nodeOptions()[0]
-                            }
-                            onChange={(option: IOption<string>) => void selectLogNode(option.value)}
-                            menuSize="big"
-                        />
-                    </div>
-                </Show>
                 <Show when={queryLogsState.missing.length}>
                     <span role="status" class={cn(s.missing, theme.text.t3)}>
                         {intl.getMessage('cluster_missing', {
@@ -204,11 +191,29 @@ export const Header = (props: Props) => {
             </div>
 
             <div class={s.actions}>
-                <div class={s.searchWrapper}>
+                <div class={cn(searchRow.row, s.searchWrapper)} data-testid="query-log-search-row">
+                    <Show when={nodeOptions().length}>
+                        <div class={searchRow.picker} data-testid="query-log-node-filter">
+                            <Select
+                                size="responsive"
+                                options={nodeOptions()}
+                                value={
+                                    nodeOptions().find((n) => n.value === queryLogsState.node) ||
+                                    nodeOptions()[0]
+                                }
+                                onChange={(option: IOption<string>) =>
+                                    void selectLogNode(option.value)
+                                }
+                                menuSize="medium"
+                                optionTestIdPrefix="query-log-node-option"
+                            />
+                        </div>
+                    </Show>
+
                     <Input
                         data-testid="query-log-search-input"
                         type="text"
-                        class={s.searchField}
+                        class={searchRow.field}
                         placeholder={intl.getMessage('domain_or_client')}
                         value={searchValue()}
                         onInput={handleSearchChange}
@@ -241,21 +246,13 @@ export const Header = (props: Props) => {
                             </div>
                         }
                     />
-
-                    <Button
-                        data-testid="query-log-refresh-button-mobile"
-                        class={s.refreshMobileButton}
-                        variant="primary"
-                        size="small"
-                        onClick={props.onRefresh}
-                        disabled={props.isLoading}
-                    >
-                        <Icon icon="refresh" class={s.refreshMobileIcon} />
-                    </Button>
                 </div>
 
                 <div class={s.filters}>
-                    <div class={s.filterField} data-testid="query-log-status-filter">
+                    <div
+                        class={cn(s.filterField, searchRow.compact)}
+                        data-testid="query-log-status-filter"
+                    >
                         <Select
                             size="responsive"
                             options={STATUS_OPTIONS}
@@ -271,7 +268,10 @@ export const Header = (props: Props) => {
                         />
                     </div>
 
-                    <div class={s.filterField} data-testid="query-log-reason-filter">
+                    <div
+                        class={cn(s.filterField, searchRow.compact)}
+                        data-testid="query-log-reason-filter"
+                    >
                         <Select
                             size="responsive"
                             options={REASON_OPTIONS}
@@ -286,11 +286,24 @@ export const Header = (props: Props) => {
                             class={s.filterSelect}
                         />
                     </div>
+                    <Button
+                        data-testid="query-log-refresh-button-mobile"
+                        class={s.refreshMobileButton}
+                        variant="primary"
+                        compact
+                        aria-label={intl.getMessage('refresh_btn')}
+                        size="small"
+                        onClick={props.onRefresh}
+                        disabled={props.isLoading}
+                    >
+                        <Icon icon="refresh" class={s.refreshMobileIcon} />
+                    </Button>
                 </div>
 
                 <Button
                     data-testid="query-log-refresh-button-desktop"
                     class={s.refreshDesktopButton}
+                    compact
                     variant="ghost"
                     size="small"
                     aria-label={intl.getMessage('refresh_btn')}

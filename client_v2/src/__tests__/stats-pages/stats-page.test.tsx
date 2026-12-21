@@ -106,6 +106,9 @@ describe('StatsPage', () => {
     it('renders mobile cards and filters them (mobile viewport)', () => {
         mockMatchMedia(false);
         renderPage();
+        const row = screen.getByTestId('stats-search-row');
+        expect(row).toContainElement(screen.getByTestId('stats-sort-select'));
+        expect(row).toContainElement(screen.getByTestId('stats-search-input'));
         expect(screen.getAllByTestId('mobile-card').length).toBe(3);
 
         fireEvent.input(screen.getByTestId('stats-search-input'), {

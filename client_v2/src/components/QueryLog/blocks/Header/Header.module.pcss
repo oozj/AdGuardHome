@@ -11,85 +11,47 @@
 
 .heading {
     display: flex;
-    flex-wrap: wrap;
-    gap: 12px;
-    align-items: center;
-    justify-content: space-between;
-}
-
-.nodeSelect {
-    width: min(100%, 224px);
+    flex-direction: column;
+    gap: 8px;
 }
 
 .missing {
-    flex-basis: 100%;
     overflow-wrap: anywhere;
     color: var(--default-secondary-text);
 }
 
 .title {
     padding: 0;
-
-    @media (min-width: 1024px) {
-        margin-right: auto;
-        white-space: nowrap;
-    }
 }
 
 .actions {
     display: flex;
     flex-direction: column;
-    gap: 16px;
-    align-items: stretch;
+    gap: 12px;
+    min-width: 0;
 
     @media (min-width: 1024px) {
         flex-direction: row;
-        flex-wrap: nowrap;
         align-items: center;
-        width: 100%;
+        gap: 16px;
+    }
+}
+
+.searchWrapper {
+    @media (min-width: 1024px) {
+        flex: 1 1 50%;
     }
 }
 
 .filters {
     display: flex;
-    flex-direction: column;
-    gap: 12px;
-    width: 100%;
+    align-items: center;
+    gap: 8px;
     min-width: 0;
 
-    @media (min-width: 768px) {
-        flex-direction: row;
-        gap: 8px;
-    }
-
     @media (min-width: 1024px) {
-        width: auto;
-    }
-}
-
-.searchWrapper {
-    display: flex;
-    gap: 8px;
-    align-items: stretch;
-
-    @media (min-width: 1024px) {
-        display: contents;
-    }
-}
-
-.searchField {
-    flex: 1;
-    overflow: visible;
-
-    @media (min-width: 1024px) {
-        flex: 1 1 220px;
-        max-width: 320px;
-        min-width: 180px;
-        margin-left: auto;
-    }
-
-    @media (min-width: 1024px) and (max-width: 1199px) {
-        max-width: 280px;
+        flex: 0 1 auto;
+        max-width: 42%;
     }
 }
 
@@ -134,46 +96,22 @@
 }
 
 .filterField {
-    width: 100%;
     min-width: 0;
+    flex: 1 1 0;
 
     @media (min-width: 1024px) {
         flex: 0 1 auto;
-        width: auto;
-        max-width: 100%;
     }
 }
 
 .filterSelect {
-    width: 100%;
     min-width: 0;
+    max-width: 100%;
 
     @media (min-width: 1024px) {
-        width: auto;
-        max-width: 100%;
-
-        &:global(.react-select.react-select-responsive) {
+        &:global(.solid-select.solid-select-responsive) {
             width: fit-content;
-            max-width: 100%;
-            min-width: 0;
         }
-    }
-
-    & :global(.select__control) {
-        min-width: 100%;
-        max-width: 100%;
-    }
-
-    & :global(.select__value-container) {
-        min-width: 0;
-        max-width: 100%;
-    }
-
-    & :global(.select__single-value) {
-        max-width: 100%;
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
     }
 }
 
@@ -185,14 +123,6 @@
     min-width: 40px;
     max-width: none;
     padding: 0;
-
-    & > div:first-child,
-    & > div:last-child {
-        width: 0;
-        height: 0;
-        margin: 0;
-        overflow: hidden;
-    }
 }
 
 .refreshMobileButton {

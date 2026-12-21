@@ -8,6 +8,7 @@ import { Breadcrumbs } from 'panel/common/ui/Breadcrumbs';
 import { Table, Pagination, type TableColumn } from 'panel/common/ui/Table';
 import { DEFAULT_PAGE_SIZE, DEFAULT_PAGE_SIZE_OPTIONS } from 'panel/common/ui/Table/Table';
 import { Loader } from 'panel/common/ui/Loader';
+import searchRow from 'panel/common/controls/SearchRow.module.pcss';
 import { Input } from 'panel/common/controls/Input';
 import { Select } from 'panel/common/controls/Select';
 import { Button } from 'panel/common/ui/Button';
@@ -214,26 +215,50 @@ export function StatsPage<T>(props: StatsPageProps<T>) {
                                 {props.controlsBefore}
                             </div>
                         </Show>
-                        <Input
-                            data-testid="stats-search-input"
-                            class={s.searchField}
-                            value={searchQuery()}
-                            onInput={(e: Event) => {
-                                setSearchQuery((e.target as HTMLInputElement).value);
-                                setCurrentPage(0);
-                            }}
-                            placeholder={intl.getMessage('search_placeholder')}
-                            size={isMobile() ? 'large' : 'small'}
-                            prefixIcon={<Icon icon="search" class={s.searchIcon} />}
-                            suffixIcon={
-                                <FaqTooltip text={intl.getMessage('stats_strict_search')} />
-                            }
-                            isClearable
-                            onClear={() => {
-                                setSearchQuery('');
-                                setCurrentPage(0);
-                            }}
-                        />
+                        <div class={cn(searchRow.row, s.searchLine)} data-testid="stats-search-row">
+                            <Show when={isMobile() && !props.loading && props.rows.length > 0}>
+                                <div
+                                    class={cn(searchRow.picker, s.mobileSort)}
+                                    role="group"
+                                    aria-label={intl.getMessage('sort_by')}
+                                    title={intl.getMessage('sort_by')}
+                                    data-testid="stats-sort-select"
+                                >
+                                    <Select<string>
+                                        menuSize="medium"
+                                        size="responsive"
+                                        options={props.mobileSortOptions}
+                                        value={props.mobileSortOptions.find(
+                                            (option) => option.value === currentSortValue(),
+                                        )}
+                                        onChange={handleMobileSortChange}
+                                        height="big"
+                                        isSearchable={false}
+                                        optionTestIdPrefix="stats-sort-option"
+                                    />
+                                </div>
+                            </Show>
+                            <Input
+                                data-testid="stats-search-input"
+                                class={cn(s.searchField, isMobile() && searchRow.field)}
+                                value={searchQuery()}
+                                onInput={(e: Event) => {
+                                    setSearchQuery((e.target as HTMLInputElement).value);
+                                    setCurrentPage(0);
+                                }}
+                                placeholder={intl.getMessage('search_placeholder')}
+                                size={isMobile() ? 'large' : 'small'}
+                                prefixIcon={<Icon icon="search" class={s.searchIcon} />}
+                                suffixIcon={
+                                    <FaqTooltip text={intl.getMessage('stats_strict_search')} />
+                                }
+                                isClearable
+                                onClear={() => {
+                                    setSearchQuery('');
+                                    setCurrentPage(0);
+                                }}
+                            />
+                        </div>
                         <Show when={!isMobile()}>
                             <Button
                                 class={cn(s.refreshButton, s.refreshButtonDesktop)}
@@ -278,23 +303,6 @@ export function StatsPage<T>(props: StatsPageProps<T>) {
                                         />
                                     }
                                 >
-                                    <div class={s.mobileSort}>
-                                        <span class={cn(theme.text.t3, s.mobileSortLabel)}>
-                                            {intl.getMessage('sort_by')}
-                                        </span>
-                                        <div data-testid="stats-sort-select">
-                                            <Select<string>
-                                                options={props.mobileSortOptions}
-                                                value={props.mobileSortOptions.find(
-                                                    (option) => option.value === currentSortValue(),
-                                                )}
-                                                onChange={handleMobileSortChange}
-                                                height="big"
-                                                isSearchable={false}
-                                                optionTestIdPrefix="stats-sort-option"
-                                            />
-                                        </div>
-                                    </div>
                                     <div class={s.mobileCards}>
                                         <For each={mobilePagedRows()}>
                                             {(row) => props.renderMobileCard(row)}
