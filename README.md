@@ -95,7 +95,7 @@ Install a release with online updates on each node once. Keep the working
 directory private, persistent, writable and executable. Start native builds
 with explicit `-w` and `-c` paths. Containers use these options by default.
 
-On the authenticated primary, open **Settings → Configuration sync** and
+On the authenticated primary, open **Settings → Online updates** and
 refresh the release information. Select a single node or **Update all**.
 The primary waits for each secondary to return with the requested version
 and working DNS before continuing. It updates itself last. A failure stops

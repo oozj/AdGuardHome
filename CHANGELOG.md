@@ -39,6 +39,9 @@ NOTE: Add new changes BELOW THIS COMMENT.
 
 ### Changed
 
+- Online updates now have a separate Settings menu item after DHCP.
+  Opening Configuration sync no longer contacts GitHub to check releases.
+
 - DNS settings now include the upstream rule groups and the default group.
   The previous group list URL redirects to DNS settings.
 

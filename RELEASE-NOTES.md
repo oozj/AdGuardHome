@@ -1,15 +1,7 @@
 Based on AdGuard Home v1.0.2.
 
-- Manage ordered upstream DNS groups and the default group under DNS settings.
-- Query paired servers in parallel, filter by source, and see partial results
-  when a server is offline. Logs remain on their original servers.
-- Preserve the newest on-disk query when paging past the memory buffer.
-- Install this fork's stable releases on a single node or update all nodes,
-  secondaries first. The rollout stops if a server fails its health checks.
+- Open **Settings → Online updates** immediately after DHCP to check versions or install a stable release.
+- **Configuration sync** now handles pairing and synchronization only.
+- On the primary server, choose one node or update all secondaries in order, followed by the primary. A failure stops the rollout.
 
-The initial upgrade from older images requires replacing the image or native
-binary on each server. Back up configuration and working data first. Keep
-the working directory mounted to persist subsequent in-app updates.
-
-Linux binaries and images support amd64 and arm64. The macOS arm64 binary
-is for local testing.
+When upgrading from v1.0.2-custom.1, start the update under **Settings → Configuration sync**. Reload the interface after the server restarts to see the new menu. Keep your configuration and working directories mounted.

@@ -11,6 +11,7 @@
   "cluster_pair_hint": "Saving sends this server’s settings to the paired servers. Each server keeps its own role and logs.",
   "cluster_secondary_hint": "Save to generate a private link for the primary server.",
   "cluster_updates": "Online updates",
+  "cluster_primary_required": "Manage node versions under Settings → Online updates on the primary server.",
   "cluster_update": "Update this server",
   "cluster_update_all": "Update all",
   "cluster_order": "Use stable releases from oozj/AdGuardHome. Update one server independently or update all secondaries in order, then the primary. A failure stops the rollout.",

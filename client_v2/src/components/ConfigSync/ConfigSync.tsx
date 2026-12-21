@@ -1,4 +1,4 @@
-import { createSignal, For, onMount, onCleanup, Show } from 'solid-js';
+import { createSignal, For, onMount, Show } from 'solid-js';
 import cn from 'clsx';
 import copy from 'copy-to-clipboard';
 
@@ -7,19 +7,14 @@ import {
     configSyncRegenerate,
     configSyncSave,
     configSyncStatus,
-    getClusterNodes,
-    getClusterRelease,
-    getRollout,
-    startRollout,
 } from 'panel/api/generated';
-import type { ConfigSyncStatus, ClusterNode, Rollout } from 'panel/api/model';
+import type { ConfigSyncStatus } from 'panel/api/model';
 import intl from 'panel/common/intl';
 import { Input } from 'panel/common/controls/Input';
 import { Radio } from 'panel/common/controls/Radio';
 import { Button } from 'panel/common/ui/Button';
 import { ConfirmDialog } from 'panel/common/ui/ConfirmDialog';
 import { PageLoader } from 'panel/common/ui/Loader';
-import { nodeLabel } from 'panel/helpers/nodeLabel';
 import theme from 'panel/lib/theme';
 import { addErrorToast, addSuccessToast } from 'panel/stores/toasts';
 
@@ -32,102 +27,8 @@ export const ConfigSync = () => {
     const [role, setRole] = createSignal<Role>('');
     const [links, setLinks] = createSignal<string[]>([]);
     const [draft, setDraft] = createSignal('');
-    const [nodes, setNodes] = createSignal<ClusterNode[]>([]);
     const [busy, setBusy] = createSignal(false);
     const [rotate, setRotate] = createSignal(false);
-    const [checking, setChecking] = createSignal(false);
-
-    const [latest, setLatest] = createSignal('');
-    const [selected, setSelected] = createSignal('');
-    const [progress, setProgress] = createSignal<Rollout>({});
-    const [reconnecting, setReconnecting] = createSignal(false);
-    const running = () => progress().state === 'running';
-    const disabled = () => busy() || checking() || running() || !latest() || dirty();
-    let timer: number;
-    let disposed = false;
-    let failures = 0;
-    onCleanup(() => {
-        disposed = true;
-        window.clearTimeout(timer);
-    });
-
-    const refreshNodes = async () => {
-        const data = await getClusterNodes({ versions: true });
-        const items = data.nodes || [];
-        setNodes([...items.slice(1), ...items.slice(0, 1)]);
-    };
-
-    const poll = async () => {
-        window.clearTimeout(timer);
-        try {
-            const wasRunning = running();
-            const result = await getRollout();
-            setProgress(result);
-            failures = 0;
-            setReconnecting(false);
-            if (wasRunning) await refreshNodes();
-        } catch (error) {
-            failures += 1;
-            if (!running() || failures >= 60) {
-                setProgress({});
-                setReconnecting(false);
-                addErrorToast({ error });
-                return;
-            }
-            setReconnecting(true);
-        }
-        if (!disposed && running()) timer = window.setTimeout(poll, 2000);
-    };
-
-    const install = async () => {
-        const node = selected();
-        const target = latest();
-        if (!node || disabled()) return;
-        setSelected('');
-        setProgress({ state: 'running', node, target });
-        try {
-            await startRollout({ node, target });
-            await poll();
-        } catch (error) {
-            setProgress({ state: 'failed', node, target });
-            addErrorToast({ error });
-        }
-    };
-
-    const progressMessage = () => {
-        if (reconnecting()) return intl.getMessage('cluster_reconnecting');
-        const node = nodeLabel(progress().node || 'local');
-        const version = progress().target;
-        switch (progress().state) {
-            case 'running':
-                return intl.getMessage('cluster_running', { node, version });
-            case 'failed':
-                return intl.getMessage('cluster_failed', { node });
-            case 'done':
-                return intl.getMessage('cluster_done', { version });
-            default:
-                return '';
-        }
-    };
-
-    const refresh = async () => {
-        if (current()?.role !== 'primary') return;
-        setChecking(true);
-        setLatest('');
-        try {
-            await Promise.all([
-                refreshNodes(),
-                poll(),
-                getClusterRelease()
-                    .then((release) => setLatest(release.version || ''))
-                    .catch(() => setLatest('')),
-            ]);
-        } catch (error) {
-            addErrorToast({ error });
-        } finally {
-            setChecking(false);
-        }
-    };
 
     const load = async (action = configSyncStatus, notify = false) => {
         if (busy()) return;
@@ -139,7 +40,6 @@ export const ConfigSync = () => {
             setLinks((result.peers || []).map((p) => p.link));
             setDraft('');
             if (notify) addSuccessToast(intl.getMessage('notify_updated'));
-            void refresh();
         } catch (error) {
             addErrorToast({ error });
         } finally {
@@ -298,91 +198,6 @@ export const ConfigSync = () => {
                             </Show>
                         </div>
                     </section>
-                    <Show when={current()?.role === 'primary'}>
-                        <section class={s.section}>
-                            <div class={s.row}>
-                                <h2 class={cn(theme.title.h5, theme.title.h4_tablet)}>
-                                    {intl.getMessage('cluster_updates')}
-                                </h2>
-                                <Button
-                                    compact
-                                    variant="ghost"
-                                    size="small"
-                                    disabled={checking() || running()}
-                                    onClick={() => void refresh()}
-                                >
-                                    {intl.getMessage('refresh_btn')}
-                                </Button>
-                            </div>
-                            <p class={theme.text.t2}>{intl.getMessage('cluster_order')}</p>
-                            <span class={theme.text.t3}>
-                                {latest()
-                                    ? intl.getMessage('cluster_latest', { version: latest() })
-                                    : checking()
-                                      ? '…'
-                                      : intl.getMessage('cluster_no_release')}
-                            </span>
-                            <For each={nodes()}>
-                                {(node) => (
-                                    <div class={s.row}>
-                                        <div class={s.name}>
-                                            {nodeLabel(node.id)}
-                                            <div class={theme.text.t3}>
-                                                {node.version || intl.getMessage('cluster_offline')}
-                                            </div>
-                                        </div>
-                                        <Button
-                                            compact
-                                            size="small"
-                                            variant="secondary"
-                                            disabled={
-                                                disabled() ||
-                                                !node.version ||
-                                                node.version === latest()
-                                            }
-                                            onClick={() => setSelected(node.id)}
-                                        >
-                                            {intl.getMessage('cluster_update')}
-                                        </Button>
-                                    </div>
-                                )}
-                            </For>
-                            <div class={s.actions}>
-                                <Button
-                                    compact
-                                    disabled={
-                                        disabled() ||
-                                        !nodes().some((node) => node.version !== latest())
-                                    }
-                                    onClick={() => setSelected('all')}
-                                >
-                                    {intl.getMessage('cluster_update_all')}
-                                </Button>
-                                <span class={theme.text.t3} role="status">
-                                    {progressMessage()}
-                                </span>
-                            </div>
-                        </section>
-                    </Show>
-                </Show>
-                <Show when={selected()}>
-                    <ConfirmDialog
-                        title={intl.getMessage('cluster_updates')}
-                        text={intl.getMessage('cluster_confirm', {
-                            node: nodeLabel(selected()),
-                            version: latest(),
-                        })}
-                        buttonText={
-                            selected() === 'all'
-                                ? intl.getMessage('cluster_update_all')
-                                : intl.getMessage('cluster_update')
-                        }
-                        cancelText={intl.getMessage('cancel')}
-                        buttonVariant="primary"
-                        submitDisabled={disabled()}
-                        onClose={() => setSelected('')}
-                        onConfirm={() => void install()}
-                    />
                 </Show>
                 <Show when={rotate()}>
                     <ConfirmDialog

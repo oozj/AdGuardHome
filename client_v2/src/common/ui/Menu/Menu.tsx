@@ -90,6 +90,11 @@ export const Menu = (props: Props) => {
                             routePath: RoutePath.Clients,
                         },
                         { label: 'DHCP', path: Paths.Dhcp, routePath: RoutePath.Dhcp },
+                        {
+                            label: intl.getMessage('cluster_updates'),
+                            path: Paths.OnlineUpdates,
+                            routePath: RoutePath.OnlineUpdates,
+                        },
                     ]}
                     isActive={isActive}
                 />
