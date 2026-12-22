@@ -388,6 +388,23 @@
           content:
             application/json:
               schema: {$ref: '#/components/schemas/Rollout'}
+  '/cluster/stats':
+    get:
+      operationId: getClusterStats
+      summary: Get statistics for one paired server or all available servers
+      parameters:
+        - {name: node, in: query, required: true, schema: {type: string}}
+        - {name: recent, in: query, required: true, schema: {type: integer}}
+      responses:
+        '200':
+          description: Aligned statistics and contributing servers
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ClusterStats'}
+        '400':
+          description: Invalid node or interval
+        '409':
+          description: Only available on primary servers
   '/cluster/nodes':
     'get':
       'operationId': 'getClusterNodes'
@@ -2447,6 +2464,15 @@
         node: {type: string}
         target: {type: string}
         state: {type: string}
+    ClusterStats:
+      type: object
+      properties:
+        data:
+          nullable: true
+          allOf:
+            - {$ref: '#/components/schemas/Stats'}
+        included: {type: array, items: {type: string}}
+        missing: {type: array, items: {type: string}}
     'ClusterNodes':
       'type': 'object'
       'properties':

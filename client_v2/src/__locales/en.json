@@ -1,5 +1,9 @@
 {
   "cluster_all": "All nodes",
+  "stats_scope": "Statistics scope",
+  "stats_missing": "Incomplete statistics. No data for this period from %nodes%.",
+  "stats_no_data": "No server returned statistics for this period. Check connectivity, server versions and retention.",
+  "stats_node_help": "Only statistics change. The protection switch controls this server. Rankings use the top 100 entries retained per hour on each server.",
   "cluster_local": "This server",
   "cluster_missing": "Incomplete results. No response from %nodes%.",
   "cluster_title": "Configuration sync",
@@ -597,6 +601,7 @@
   "refresh_btn": "Refresh",
   "refresh_statics": "Refresh statistics",
   "release_notes": "Release notes",
+  "project_url": "Project repository",
   "remove": "Remove",
   "remove_tag": "Remove %value%",
   "remove_tls_certificate": "Remove TLS certificate?",

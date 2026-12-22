@@ -62,11 +62,11 @@ export const STATS_NAMES = {
 };
 
 export const REPOSITORY = {
-    URL: 'https://github.com/AdguardTeam/AdGuardHome',
+    URL: 'https://github.com/oozj/AdGuardHome',
     TRACKERS_DB:
         'https://github.com/AdguardTeam/AdGuardHome/tree/master/client/src/helpers/trackers/trackers.json',
-    ISSUES: 'https://github.com/AdguardTeam/AdGuardHome/issues/new/choose',
-    RELEASE_NOTES: 'https://github.com/AdguardTeam/AdGuardHome/releases',
+    ISSUES: 'https://github.com/oozj/AdGuardHome/issues/new/choose',
+    RELEASE_NOTES: 'https://github.com/oozj/AdGuardHome/releases',
 };
 
 export const CLIENT_ID_LINK = 'https://github.com/AdguardTeam/AdGuardHome/wiki/Clients#clientid';

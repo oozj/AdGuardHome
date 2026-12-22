@@ -9,6 +9,8 @@ import (
 	"slices"
 	"sync"
 	"time"
+
+	"github.com/AdguardTeam/AdGuardHome/internal/stats"
 )
 
 type Node struct {
@@ -20,24 +22,26 @@ type Node struct {
 type Row = map[string]any
 
 type Request struct {
-	Target   string   `json:"target,omitempty"`
-	Instance string   `json:"instance,omitempty"`
-	Limit    int      `json:"limit"`
-	Search   string   `json:"search,omitempty"`
-	Reason   []string `json:"reason,omitempty"`
-	Cursor   string   `json:"cursor,omitempty"`
-	Before   string   `json:"before,omitempty"`
-	Skip     int      `json:"skip,omitempty"`
+	StatsHours int      `json:"stats_hours,omitempty"`
+	Target     string   `json:"target,omitempty"`
+	Instance   string   `json:"instance,omitempty"`
+	Limit      int      `json:"limit"`
+	Search     string   `json:"search,omitempty"`
+	Reason     []string `json:"reason,omitempty"`
+	Cursor     string   `json:"cursor,omitempty"`
+	Before     string   `json:"before,omitempty"`
+	Skip       int      `json:"skip,omitempty"`
 }
 
 type Reply struct {
-	Platform string    `json:"package_platform,omitempty"`
-	Instance string    `json:"instance,omitempty"`
-	Healthy  bool      `json:"healthy,omitempty"`
-	Failed   bool      `json:"failed,omitempty"`
-	Rows     []Row     `json:"rows,omitempty"`
-	Version  string    `json:"version,omitempty"`
-	Now      time.Time `json:"now"`
+	Stats    *stats.Snapshot `json:"stats,omitempty"`
+	Platform string          `json:"package_platform,omitempty"`
+	Instance string          `json:"instance,omitempty"`
+	Healthy  bool            `json:"healthy,omitempty"`
+	Failed   bool            `json:"failed,omitempty"`
+	Rows     []Row           `json:"rows,omitempty"`
+	Version  string          `json:"version,omitempty"`
+	Now      time.Time       `json:"now"`
 }
 
 type Page struct {

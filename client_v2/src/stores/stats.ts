@@ -2,6 +2,8 @@ import { createStore } from 'solid-js/store';
 import { untrack } from 'solid-js';
 import {
     stats,
+    getClusterNodes,
+    getClusterStats,
     getStatsConfig as fetchStatsConfig,
     putStatsConfig,
     statsReset,
@@ -22,6 +24,10 @@ import type { GetStatsConfigResponse } from 'panel/api/model/getStatsConfigRespo
 import type { ClientFindSubEntry } from 'panel/api/model/clientFindSubEntry';
 
 type StatsState = {
+    nodes: string[];
+    node: string;
+    missing: string[];
+    unavailable: boolean;
     processingGetConfig: boolean;
     processingSetConfig: boolean;
     processingStats: boolean;
@@ -58,6 +64,10 @@ type StatsState = {
 };
 
 const initialState: StatsState = {
+    nodes: [],
+    node: '',
+    missing: [],
+    unavailable: false,
     processingGetConfig: false,
     processingSetConfig: false,
     processingStats: true,
@@ -91,20 +101,30 @@ const initialState: StatsState = {
 
 const [state, setState] = createStore<StatsState>(initialState);
 
+let latestStatsRequest = 0;
+
 export const getStats = async (period?: number) => {
+    const request = ++latestStatsRequest;
+    const node = period == null ? '' : untrack(() => state.node);
     setState('processingStats', true);
     try {
         // Clamp by the real retention so callers don't have to know it.
-        const data = await stats(
-            period != null ? { recent: clampStatsPeriod(period, state.interval) } : undefined,
-        );
+        const recent = period != null ? clampStatsPeriod(period, state.interval) : undefined;
+        const cluster = node ? await getClusterStats({ node, recent }) : undefined;
+        const data = node
+            ? (cluster?.data ?? {})
+            : await stats(recent != null ? { recent } : undefined);
+        if (request !== latestStatsRequest) return;
 
         const normalizedTopClientsList = normalizeTopStats(data.top_clients || []);
         const clientsParams = getParamsForClientsSearch(normalizedTopClientsList, 'name');
-        const clients = await clientsSearch(clientsParams);
+        const clients = normalizedTopClientsList.length ? await clientsSearch(clientsParams) : [];
+        if (request !== latestStatsRequest) return;
         const topClientsWithInfo = addClientInfo(normalizedTopClientsList, clients, 'name');
 
         setState({
+            missing: cluster?.missing ?? [],
+            unavailable: Boolean(node && !cluster?.data),
             dnsQueries: data.dns_queries || [],
             blockedFiltering: data.blocked_filtering || [],
             replacedParental: data.replaced_parental || [],
@@ -131,16 +151,35 @@ export const getStats = async (period?: number) => {
             statsInitialized: true,
         });
     } catch (error) {
+        if (request !== latestStatsRequest) return;
         addErrorToast({ error });
-        setState({ processingStats: false, statsInitialized: true });
+        setState({
+            processingStats: false,
+            statsInitialized: true,
+            unavailable: !!node,
+            missing: [],
+        });
     }
+};
+
+export const selectStatsNode = async (node: string, period: number) => {
+    if (!state.nodes.includes(node) || state.node === node) return;
+    setState({ node, statsInitialized: false, missing: [], unavailable: false });
+    await getStats(period);
 };
 
 export const getStatsConfig = async () => {
     setState('processingGetConfig', true);
     try {
-        const data = await fetchStatsConfig();
+        const [data, scope] = await Promise.all([
+            fetchStatsConfig(),
+            Promise.resolve(getClusterNodes()).catch((): undefined => undefined),
+        ]);
+        const nodes =
+            scope?.role === 'primary' ? ['all', ...(scope.nodes || []).map((n) => n.id)] : [];
         setState({
+            nodes,
+            node: nodes.includes(state.node) ? state.node : nodes[0] || '',
             interval: data.interval || DAY,
             enabled: data.enabled ?? true,
             customInterval: !STATS_INTERVALS_DAYS.includes(data.interval)

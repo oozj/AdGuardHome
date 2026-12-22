@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"os"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/AdguardTeam/AdGuardHome/internal/aghnet"
@@ -43,6 +44,11 @@ type queryLog struct {
 
 	// logFile is the path to the log file.
 	logFile string
+
+	index       *logIndex
+	epoch       atomic.Uint64
+	stopWorkers context.CancelFunc
+	workers     sync.WaitGroup
 
 	// bufferLock protects buffer.
 	bufferLock sync.RWMutex
@@ -92,13 +98,23 @@ func (l *queryLog) Start(ctx context.Context) (err error) {
 		l.initWeb()
 	}
 
-	go l.periodicRotate(ctx)
+	workerCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	l.stopWorkers = cancel
+	l.workers.Go(func() { l.periodicRotate(workerCtx) })
+	if l.conf.FileEnabled && indexSupported {
+		l.workers.Go(func() { l.index.run(workerCtx) })
+	}
 
 	return nil
 }
 
 // Shutdown implements the [QueryLog] interface for *queryLog.
 func (l *queryLog) Shutdown(ctx context.Context) (err error) {
+	if l.stopWorkers != nil {
+		l.stopWorkers()
+		l.workers.Wait()
+	}
+	l.index.close()
 	l.confMu.RLock()
 	defer l.confMu.RUnlock()
 
@@ -148,6 +164,14 @@ func (l *queryLog) WriteDiskConfig(dc *configmgr.QueryLogConfig, dnsConf *config
 func (l *queryLog) clear(ctx context.Context) {
 	l.fileFlushLock.Lock()
 	defer l.fileFlushLock.Unlock()
+	l.epoch.Add(1)
+	defer l.epoch.Add(1)
+	l.fileWriteLock.Lock()
+	defer l.fileWriteLock.Unlock()
+	l.index.mu.Lock()
+	defer l.index.mu.Unlock()
+	l.index.reset(0)
+	l.index.reset(1)
 
 	func() {
 		l.bufferLock.Lock()

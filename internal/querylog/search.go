@@ -104,6 +104,20 @@ func (l *queryLog) search(
 	ctx context.Context,
 	params *searchParams,
 ) (entries []*logEntry, oldest time.Time) {
+	// Retry if a flush moved records from memory to disk during this read.
+	// Never keep the writer lock for the duration of a history search.
+	for attempt := 0; ; attempt++ {
+		l.fileFlushLock.Lock()
+		before := l.epoch.Load()
+		l.fileFlushLock.Unlock()
+		entries, oldest = l.searchSnapshot(ctx, params)
+		if l.epoch.Load() == before || ctx.Err() != nil || attempt > 0 {
+			return entries, oldest
+		}
+	}
+}
+
+func (l *queryLog) searchSnapshot(ctx context.Context, params *searchParams) (entries []*logEntry, oldest time.Time) {
 	start := time.Now()
 
 	if params.limit == 0 {
@@ -269,6 +283,12 @@ func (l *queryLog) searchFiles(
 	params *searchParams,
 	cache clientCache,
 ) (entries []*logEntry, oldest time.Time, total int) {
+	if indexed, ok := l.searchIndex(ctx, params, cache); ok {
+		if len(indexed) > 0 {
+			oldest = indexed[len(indexed)-1].Time
+		}
+		return indexed, oldest, len(indexed)
+	}
 	r, err := l.setQLogReader(ctx, params.olderThan)
 	if err != nil {
 		l.logger.ErrorContext(ctx, "searching files", slogutil.KeyError, err)
@@ -338,6 +358,10 @@ func (l *queryLog) readNextEntry(
 		return nil, 0, err
 	}
 
+	return l.matchLine(ctx, line, params, cache)
+}
+
+func (l *queryLog) matchLine(ctx context.Context, line string, params *searchParams, cache clientCache) (e *logEntry, ts int64, err error) {
 	clientFinder := quickMatchClientFinder{
 		client: l.client,
 		cache:  cache,

@@ -32,6 +32,7 @@ export const Footer = () => {
         { href: PRIVACY_POLICY_LINK, name: intl.getMessage('privacy_policy') },
         { href: REPOSITORY.ISSUES, name: intl.getMessage('report_an_issue') },
         { href: REPOSITORY.RELEASE_NOTES, name: intl.getMessage('release_notes') },
+        { href: REPOSITORY.URL, name: intl.getMessage('project_url') },
     ]);
 
     const themeTranslations = createMemo<Record<string, string>>(() => ({

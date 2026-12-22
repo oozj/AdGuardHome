@@ -175,6 +175,7 @@ func newQueryLog(conf Config) (l *queryLog, err error) {
 	}
 
 	*l.conf = conf
+	l.index = newLogIndex(l.logFile, l.logger)
 
 	err = validateIvl(conf.RotationIvl)
 	if err != nil {

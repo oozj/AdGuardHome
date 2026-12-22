@@ -13,6 +13,7 @@ import type {
     ClientsFindResponse,
     ClientsSearchRequest,
     ClusterNodes,
+    ClusterStats,
     ConfigSyncSaveRequest,
     ConfigSyncStatus,
     DHCPNetInterfaces,
@@ -33,6 +34,7 @@ import type {
     GetClusterLogsParams,
     GetClusterNodesParams,
     GetClusterRelease200,
+    GetClusterStatsParams,
     GetQueryLogConfigResponse,
     GetStatsConfigResponse,
     GetVersionRequest,
@@ -408,6 +410,35 @@ export const startRollout = async (rollout: Rollout, options?: RequestInit): Pro
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...options?.headers },
         body: JSON.stringify(rollout),
+    });
+};
+
+export const getGetClusterStatsUrl = (params: GetClusterStatsParams) => {
+    const normalizedParams = new URLSearchParams();
+
+    Object.entries(params || {}).forEach(([key, value]) => {
+        if (value !== undefined) {
+            normalizedParams.append(key, value === null ? 'null' : String(value));
+        }
+    });
+
+    const stringifiedParams = normalizedParams.toString();
+
+    return stringifiedParams.length > 0
+        ? `control/cluster/stats?${stringifiedParams}`
+        : `control/cluster/stats`;
+};
+
+/**
+ * @summary Get statistics for one paired server or all available servers
+ */
+export const getClusterStats = async (
+    params: GetClusterStatsParams,
+    options?: RequestInit,
+): Promise<ClusterStats> => {
+    return customFetch<ClusterStats>(getGetClusterStatsUrl(params), {
+        ...options,
+        method: 'GET',
     });
 };
 

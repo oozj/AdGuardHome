@@ -15,6 +15,8 @@ keeping the familiar AdGuard Home interface.
   links, automatic pushes after saves, validation, and manual retry.
 - Query logs on the primary with a server selector, source labels, and
   partial results when a paired server is unavailable.
+- Dashboard statistics for all available servers or one selected server.
+- Background SQLite indexing for existing and new JSON query logs.
 - Single-server and sequential updates from this fork's stable releases.
 
 Matching is based on DNS question names.  URL paths, query strings, and
@@ -161,6 +163,26 @@ service manager.
 
 Pairing links grant permission to replace a secondary server's configuration.
 Treat them like passwords and prefer HTTPS between nodes when available.
+
+## Dashboard and log storage
+
+On the primary, use the selector next to the time range to switch between
+all nodes, the primary, and individual secondaries. The protection switch
+always controls the local server. Upgrade the secondaries first. The
+dashboard lists nodes that cannot return the requested interval.
+
+Counts are summed across reporting nodes. Processing time is weighted by
+query count. Rankings combine the top 100 entries retained per category
+per hour on each server. Statistics stay in each server's local database.
+
+With file logging enabled, Linux and macOS releases build a disposable
+SQLite index beside the JSON logs in `querylog.json.index-v1/`. No separate
+database service or manual migration is needed. The index contains sensitive
+host and client identifiers. Keep it private along with the original logs.
+Rotation and clearing also remove the corresponding index. Searches fall
+back to JSON when space is low, the index is unavailable, or the search
+is too broad. A generation with more than 100,000 distinct hostnames or
+8,192 client identifiers uses the original reader.
 
 ## License
 

@@ -54,6 +54,27 @@
     }
 }
 
+.selectors {
+    display: flex;
+    min-width: 0;
+    flex-wrap: wrap;
+    gap: 12px;
+    align-items: center;
+    max-width: 100%;
+}
+
+.nodeSelect {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    width: 100%;
+
+    @media (min-width: 768px) {
+        width: 240px;
+    }
+}
+
 .periodSelect {
     width: 100%;
     min-width: 0;

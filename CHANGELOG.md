@@ -17,6 +17,17 @@ The information about older versions may be migrated into a separate document in
 
 ## [Unreleased]
 
+## [v1.0.2-custom.7]
+
+### Added
+
+- A primary dashboard with a node selector, combined statistics and missing-node indicators.
+- Rebuildable local SQLite indexes for query log searches, including existing JSON logs.
+
+### Changed
+
+- Bound connection setup time in all-node views and link the footer to this fork's releases, issue form and repository.
+
 ## [v1.0.2-custom.6]
 
 ### Fixed

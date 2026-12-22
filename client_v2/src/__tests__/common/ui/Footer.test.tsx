@@ -246,3 +246,17 @@ describe('Footer', () => {
         );
     });
 });
+
+it('opens the fork issue form, releases and project page in separate tabs', () => {
+    render(() => <Footer />);
+    for (const [key, path] of [
+        ['report_an_issue', '/issues/new/choose'],
+        ['release_notes', '/releases'],
+        ['project_url', ''],
+    ] as const) {
+        const link = screen.getByRole('link', { name: copy(key) });
+        expect(link).toHaveAttribute('href', 'https://github.com/oozj/AdGuardHome' + path);
+        expect(link).toHaveAttribute('target', '_blank');
+        expect(link).toHaveAttribute('rel', 'noopener noreferrer');
+    }
+});

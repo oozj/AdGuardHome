@@ -1,4 +1,5 @@
 import {
+    untrack,
     createSignal,
     createMemo,
     createEffect,
@@ -10,7 +11,15 @@ import {
 import theme from 'panel/lib/theme';
 import { PageLoader } from 'panel/common/ui/Loader';
 import { dashboardState, toggleProtection, getClients } from 'panel/stores/dashboard';
-import { statsState, getStats, getStatsConfig, enableStatistics } from 'panel/stores/stats';
+import {
+    statsState,
+    getStats,
+    getStatsConfig,
+    enableStatistics,
+    selectStatsNode,
+} from 'panel/stores/stats';
+import intl from 'panel/common/intl';
+import { nodeLabel } from 'panel/helpers/nodeLabel';
 import { accessState, getAccessList } from 'panel/stores/access';
 import { getStoredStatsPeriod, getClampedMaxInterval } from 'panel/helpers/statistics';
 import { LocalStorageHelper, LOCAL_STORAGE_KEYS } from 'panel/helpers/localStorageHelper';
@@ -94,30 +103,29 @@ export const Dashboard = () => {
         return Math.min(selectedPeriod(), options[options.length - 1]?.value ?? DAY);
     });
 
-    onMount(() => {
+    const [scopeReady, setScopeReady] = createSignal(false);
+    let disposed = false;
+    onCleanup(() => {
+        disposed = true;
+    });
+
+    onMount(async () => {
         getClients();
         getAccessList();
-        getStatsConfig();
+        await getStatsConfig();
+        if (!disposed) setScopeReady(true);
     });
 
     createEffect(() => {
         const period = selectedPeriod();
-        // No stats request before the first config attempt settles: it would
-        // be clamped by the default DAY and paint 24h values before the real
-        // ones.  Tracks `selectedPeriod` only; the interval/configLoaded
-        // changes alone must not re-fire the request.
-        if (!statsState.configInitialized) {
-            return;
-        }
-        // `getStats` clamps the period by the real server retention itself.
-        getStats(period);
+        if (scopeReady()) untrack(() => getStats(period));
     });
 
-    const handleRefreshStats = () => {
+    const handleRefreshStats = async () => {
         getClients();
         getAccessList();
-        getStatsConfig();
-        getStats(selectedPeriod());
+        await getStatsConfig();
+        if (!disposed) await getStats(selectedPeriod());
     };
 
     const handleToggleProtection = (enabled: boolean, duration?: number) => {
@@ -140,12 +148,15 @@ export const Dashboard = () => {
     // The page loader shows exactly once: until the first stats request
     // settles.  Later refetches keep the previous values painted, so the
     // loader can never flash back in.
-    const isInitialLoading = () => !statsState.statsInitialized;
+    const isInitialLoading = () => !scopeReady() || !statsState.statsInitialized;
 
     return (
         <div class={theme.layout.container}>
             <div class={theme.layout.containerIn}>
                 <Header
+                    nodes={statsState.nodes}
+                    selectedNode={statsState.node}
+                    onNodeChange={(node) => void selectStatsNode(node, effectivePeriod())}
                     protectionEnabled={!!dashboardState.protectionEnabled}
                     processingProtection={dashboardState.processingProtection}
                     remainingTime={remainingTime()}
@@ -165,67 +176,83 @@ export const Dashboard = () => {
                         </div>
                     }
                 >
-                    <StatCards
-                        numDnsQueries={statsState.numDnsQueries}
-                        numBlockedFiltering={statsState.numBlockedFiltering}
-                        numReplacedSafebrowsing={statsState.numReplacedSafebrowsing}
-                        numReplacedParental={statsState.numReplacedParental}
-                        dnsQueries={statsState.dnsQueries}
-                        blockedFiltering={statsState.blockedFiltering}
-                        replacedSafebrowsing={statsState.replacedSafebrowsing}
-                        replacedParental={statsState.replacedParental}
-                        timeUnits={statsState.timeUnits}
-                    />
-
+                    <Show when={statsState.missing?.length}>
+                        <div class={s.notice} role="status">
+                            {intl.getMessage('stats_missing', {
+                                nodes: statsState.missing.map(nodeLabel).join(', '),
+                            })}
+                        </div>
+                    </Show>
                     <Show
-                        when={statsState.enabled}
+                        when={!statsState.unavailable}
                         fallback={
-                            <EmptyState
-                                mode="disabled"
-                                class={s.emptyState}
-                                onEnable={() => enableStatistics(effectivePeriod())}
-                            />
+                            <div class={s.emptyState} role="status">
+                                {intl.getMessage('stats_no_data')}
+                            </div>
                         }
                     >
-                        <div class={s.statContainer}>
-                            <GeneralStatistics
-                                numDnsQueries={statsState.numDnsQueries}
-                                numBlockedFiltering={statsState.numBlockedFiltering}
-                                numReplacedSafebrowsing={statsState.numReplacedSafebrowsing}
-                                numReplacedParental={statsState.numReplacedParental}
-                                numReplacedSafesearch={statsState.numReplacedSafesearch}
-                                avgProcessingTime={statsState.avgProcessingTime}
-                            />
+                        <StatCards
+                            numDnsQueries={statsState.numDnsQueries}
+                            numBlockedFiltering={statsState.numBlockedFiltering}
+                            numReplacedSafebrowsing={statsState.numReplacedSafebrowsing}
+                            numReplacedParental={statsState.numReplacedParental}
+                            dnsQueries={statsState.dnsQueries}
+                            blockedFiltering={statsState.blockedFiltering}
+                            replacedSafebrowsing={statsState.replacedSafebrowsing}
+                            replacedParental={statsState.replacedParental}
+                            timeUnits={statsState.timeUnits}
+                        />
 
-                            <TopClients
-                                topClients={statsState.topClients}
-                                numDnsQueries={statsState.numDnsQueries}
-                                period={effectivePeriod()}
-                            />
+                        <Show
+                            when={statsState.enabled || !!statsState.node}
+                            fallback={
+                                <EmptyState
+                                    mode="disabled"
+                                    class={s.emptyState}
+                                    onEnable={() => enableStatistics(effectivePeriod())}
+                                />
+                            }
+                        >
+                            <div class={s.statContainer}>
+                                <GeneralStatistics
+                                    numDnsQueries={statsState.numDnsQueries}
+                                    numBlockedFiltering={statsState.numBlockedFiltering}
+                                    numReplacedSafebrowsing={statsState.numReplacedSafebrowsing}
+                                    numReplacedParental={statsState.numReplacedParental}
+                                    numReplacedSafesearch={statsState.numReplacedSafesearch}
+                                    avgProcessingTime={statsState.avgProcessingTime}
+                                />
 
-                            <TopQueriedDomains
-                                topQueriedDomains={statsState.topQueriedDomains}
-                                numDnsQueries={statsState.numDnsQueries}
-                                period={effectivePeriod()}
-                            />
+                                <TopClients
+                                    topClients={statsState.topClients}
+                                    numDnsQueries={statsState.numDnsQueries}
+                                    period={effectivePeriod()}
+                                />
 
-                            <TopBlockedDomains
-                                topBlockedDomains={statsState.topBlockedDomains}
-                                numBlockedFiltering={statsState.numBlockedFiltering}
-                                period={effectivePeriod()}
-                            />
+                                <TopQueriedDomains
+                                    topQueriedDomains={statsState.topQueriedDomains}
+                                    numDnsQueries={statsState.numDnsQueries}
+                                    period={effectivePeriod()}
+                                />
 
-                            <TopUpstreams
-                                topUpstreamsResponses={statsState.topUpstreamsResponses}
-                                period={effectivePeriod()}
-                            />
+                                <TopBlockedDomains
+                                    topBlockedDomains={statsState.topBlockedDomains}
+                                    numBlockedFiltering={statsState.numBlockedFiltering}
+                                    period={effectivePeriod()}
+                                />
 
-                            <UpstreamAvgTime
-                                topUpstreamsAvgTime={statsState.topUpstreamsAvgTime}
-                                avgProcessingTime={statsState.avgProcessingTime}
-                                period={effectivePeriod()}
-                            />
-                        </div>
+                                <TopUpstreams
+                                    topUpstreamsResponses={statsState.topUpstreamsResponses}
+                                    period={effectivePeriod()}
+                                />
+
+                                <UpstreamAvgTime
+                                    topUpstreamsAvgTime={statsState.topUpstreamsAvgTime}
+                                    avgProcessingTime={statsState.avgProcessingTime}
+                                    period={effectivePeriod()}
+                                />
+                            </div>
+                        </Show>
                     </Show>
                 </Show>
             </div>

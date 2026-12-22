@@ -2,6 +2,8 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
     stats: vi.fn(),
+    getClusterStats: vi.fn(),
+    getClusterNodes: vi.fn(),
     getStatsConfig: vi.fn(),
     putStatsConfig: vi.fn(),
     statsReset: vi.fn(),
@@ -12,6 +14,8 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('panel/api/generated', () => ({
     stats: mocks.stats,
+    getClusterStats: mocks.getClusterStats,
+    getClusterNodes: mocks.getClusterNodes,
     getStatsConfig: mocks.getStatsConfig,
     putStatsConfig: mocks.putStatsConfig,
     statsReset: mocks.statsReset,
@@ -27,7 +31,7 @@ vi.mock('panel/common/intl', () => ({
 
 import { DAY } from 'panel/helpers/constants';
 
-import { getStats, getStatsConfig, statsState } from 'panel/stores/stats';
+import { getStats, getStatsConfig, statsState, selectStatsNode } from 'panel/stores/stats';
 
 describe('getStats', () => {
     beforeEach(() => {
@@ -134,5 +138,58 @@ describe('getStatsConfig', () => {
         expect(statsState.configLoaded).toBe(true);
         expect(statsState.configInitialized).toBe(true);
         expect(statsState.interval).toBe(DAY * 30);
+    });
+});
+
+describe('cluster dashboard', () => {
+    beforeEach(async () => {
+        vi.clearAllMocks();
+        mocks.getStatsConfig.mockResolvedValue({ interval: DAY, enabled: true });
+        mocks.clientsSearch.mockResolvedValue([]);
+        mocks.getClusterNodes.mockResolvedValue({
+            role: 'primary',
+            nodes: [{ id: 'local' }, { id: 'https://peer.test' }],
+        });
+        await getStatsConfig();
+    });
+
+    it('uses all nodes by default and reports missing results', async () => {
+        mocks.getClusterStats.mockResolvedValue({
+            data: { num_dns_queries: 120, num_blocked_filtering: 30 },
+            included: ['local'],
+            missing: ['https://peer.test'],
+        });
+        await getStats(DAY);
+        expect(mocks.getClusterStats).toHaveBeenCalledWith({ node: 'all', recent: DAY });
+        expect(statsState.numDnsQueries).toBe(120);
+        expect(statsState.numBlockedFiltering).toBe(30);
+        expect(statsState.missing).toEqual(['https://peer.test']);
+    });
+
+    it('discards stale results and never shows local counts for an unavailable node', async () => {
+        let finish!: (value: unknown) => void;
+        mocks.getClusterStats
+            .mockReturnValueOnce(
+                new Promise((resolve) => {
+                    finish = resolve;
+                }),
+            )
+            .mockResolvedValueOnce({ data: null, missing: ['https://peer.test'] });
+        const first = getStats(DAY);
+        await selectStatsNode('https://peer.test', DAY);
+        finish({ data: { num_dns_queries: 200 } });
+        await first;
+        expect(statsState.node).toBe('https://peer.test');
+        expect(statsState.unavailable).toBe(true);
+        expect(statsState.numDnsQueries).toBe(0);
+        expect(mocks.stats).not.toHaveBeenCalled();
+    });
+
+    it('hides the selector on secondary servers', async () => {
+        mocks.getClusterNodes.mockResolvedValue({ role: 'secondary', nodes: [{ id: 'local' }] });
+        await getStatsConfig();
+        await getStats(DAY);
+        expect(statsState.nodes).toEqual([]);
+        expect(mocks.stats).toHaveBeenCalledWith({ recent: DAY });
     });
 });

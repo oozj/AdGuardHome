@@ -24,6 +24,8 @@ func (l *queryLog) flushLogBuffer(ctx context.Context) (err error) {
 
 	l.fileFlushLock.Lock()
 	defer l.fileFlushLock.Unlock()
+	l.epoch.Add(1)
+	defer l.epoch.Add(1)
 
 	b, err := l.encodeEntries(ctx)
 	if err != nil {
@@ -104,12 +106,17 @@ func (l *queryLog) flushToFile(ctx context.Context, b *bytes.Buffer) (err error)
 		return fmt.Errorf("writing to file %q: %w", filename, err)
 	}
 
+	l.index.notify()
 	l.logger.DebugContext(ctx, "flushed to file", "file", filename, "size", datasize.ByteSize(n))
 
 	return nil
 }
 
 func (l *queryLog) rotate(ctx context.Context) error {
+	l.fileWriteLock.Lock()
+	defer l.fileWriteLock.Unlock()
+	l.index.mu.Lock()
+	defer l.index.mu.Unlock()
 	from := l.logFile
 	to := l.logFile + ".1"
 
@@ -124,6 +131,7 @@ func (l *queryLog) rotate(ctx context.Context) error {
 		return fmt.Errorf("failed to rename old file: %w", err)
 	}
 
+	l.index.rotated()
 	l.logger.DebugContext(ctx, "renamed log file", "from", from, "to", to)
 
 	return nil
@@ -171,8 +179,13 @@ func (l *queryLog) periodicRotate(ctx context.Context) {
 	rotations := time.NewTicker(rotationCheckIvl)
 	defer rotations.Stop()
 
-	for range rotations.C {
-		l.checkAndRotate(ctx)
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-rotations.C:
+			l.checkAndRotate(ctx)
+		}
 	}
 }
 

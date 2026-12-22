@@ -1,5 +1,9 @@
 {
   "cluster_all": "全部节点",
+  "stats_scope": "统计范围",
+  "stats_missing": "统计不完整，以下节点未返回所选时段的数据：%nodes%",
+  "stats_no_data": "没有节点返回所选时段的统计数据。请检查连接、版本和统计保留时长。",
+  "stats_node_help": "只切换统计范围。防护开关控制本机。排行榜基于各节点每小时保留的前 100 项。",
   "cluster_local": "本机",
   "cluster_missing": "结果不完整，以下节点未返回日志：%nodes%",
   "cluster_title": "配置同步",
@@ -598,6 +602,7 @@
   "refresh_btn": "刷新",
   "refresh_statics": "刷新统计数据",
   "release_notes": "更新日志",
+  "project_url": "项目地址",
   "remove": "移除",
   "remove_tag": "移除 %value%",
   "remove_tls_certificate": "移除 TLS 证书？",

@@ -13,12 +13,14 @@ import (
 	"github.com/AdguardTeam/AdGuardHome/internal/cluster"
 	"github.com/AdguardTeam/AdGuardHome/internal/configsync"
 	"github.com/AdguardTeam/AdGuardHome/internal/forkupdate"
+	"github.com/AdguardTeam/AdGuardHome/internal/stats"
 	"github.com/AdguardTeam/AdGuardHome/internal/version"
 )
 
 func (s *configSyncService) registerCluster(reg aghhttp.Registrar, mux *http.ServeMux) {
 	reg.Register(http.MethodGet, "/control/cluster/nodes", s.handleNodes)
 	reg.Register(http.MethodGet, "/control/cluster/logs", s.handleMergedLogs)
+	reg.Register(http.MethodGet, "/control/cluster/stats", s.handleClusterStats)
 	reg.Register(http.MethodGet, "/control/cluster/latest", s.handleLatest)
 	reg.Register(http.MethodGet, "/control/cluster/progress", s.handleRolloutStatus)
 	reg.Register(http.MethodPost, "/control/cluster/rollout", s.handleRollout)
@@ -37,6 +39,11 @@ func (s *configSyncService) registerCluster(reg aghhttp.Registrar, mux *http.Ser
 
 func readLocalPage(ctx context.Context, q cluster.Request) (cluster.Reply, error) {
 	res := cluster.Reply{Version: version.Version()}
+	if q.StatsHours != 0 {
+		snapshot, err := stats.ReadSnapshot(globalContext.stats, q.StatsHours)
+		res.Stats = snapshot
+		return res, err
+	}
 	if q.Limit == 0 {
 		res.Platform = forkupdate.Platform()
 		res.Healthy = updateReady.Load() && isRunning()
@@ -120,7 +127,7 @@ func (s *configSyncService) handleMergedLogs(w http.ResponseWriter, r *http.Requ
 	limit, _ := strconv.Atoi(q.Get("limit"))
 	page, err := cluster.Merge(r.Context(), nodes, cluster.Request{
 		Search: q.Get("search"), Reason: q["reason"], Cursor: q.Get("cursor"), Limit: limit,
-	}, s.readNode)
+	}, s.queryReader(q.Get("node") == "all"))
 	if err != nil {
 		w.WriteHeader(http.StatusBadRequest)
 		return
