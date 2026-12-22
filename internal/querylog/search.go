@@ -65,6 +65,9 @@ func (l *queryLog) searchMemory(
 	defer l.bufferLock.Unlock()
 
 	l.buffer.ReverseRange(func(entry *logEntry) (cont bool) {
+		if ctx.Err() != nil {
+			return false
+		}
 		// A shallow clone is enough, since the only thing that this loop
 		// modifies is the client field.
 		e := entry.shallowClone()
@@ -101,6 +104,20 @@ func (l *queryLog) search(
 	ctx context.Context,
 	params *searchParams,
 ) (entries []*logEntry, oldest time.Time) {
+	// Retry if a flush moved records from memory to disk during this read.
+	// Never keep the writer lock for the duration of a history search.
+	for attempt := 0; ; attempt++ {
+		l.fileFlushLock.Lock()
+		before := l.epoch.Load()
+		l.fileFlushLock.Unlock()
+		entries, oldest = l.searchSnapshot(ctx, params)
+		if l.epoch.Load() == before || ctx.Err() != nil || attempt > 0 {
+			return entries, oldest
+		}
+	}
+}
+
+func (l *queryLog) searchSnapshot(ctx context.Context, params *searchParams) (entries []*logEntry, oldest time.Time) {
 	start := time.Now()
 
 	if params.limit == 0 {
@@ -178,8 +195,8 @@ func (r *qLogReader) seekRecord(ctx context.Context, olderThan time.Time) (err e
 		return r.SeekStart()
 	}
 
-	err = r.seekTS(ctx, olderThan.UnixNano())
-	if err == nil {
+	exact, err := r.seekTS(ctx, olderThan.UnixNano())
+	if err == nil && exact {
 		// Read to the next record, because we only need the one that goes
 		// after it.
 		_, err = r.ReadNext()
@@ -226,24 +243,23 @@ func (l *queryLog) readEntries(
 	cache clientCache,
 	totalLimit int,
 ) (entries []*logEntry, oldestNano int64, total int) {
-	for total < params.maxFileScanEntries || params.maxFileScanEntries <= 0 {
+	for params.canScan(ctx, total) {
 		ent, ts, rErr := l.readNextEntry(ctx, r, params, cache)
 		if rErr == io.EOF {
 			oldestNano = 0
 
 			break
-		} else if rErr != nil {
+		}
+		if rErr != nil {
 			l.logger.ErrorContext(ctx, "reading next entry", slogutil.KeyError, rErr)
 		}
 
 		oldestNano = ts
 		total++
 
-		if ent == nil {
-			continue
+		if ent != nil {
+			entries = append(entries, ent)
 		}
-
-		entries = append(entries, ent)
 		if len(entries) == totalLimit {
 			break
 		}
@@ -263,6 +279,12 @@ func (l *queryLog) searchFiles(
 	params *searchParams,
 	cache clientCache,
 ) (entries []*logEntry, oldest time.Time, total int) {
+	if indexed, ok := l.searchIndex(ctx, params, cache); ok {
+		if len(indexed) > 0 {
+			oldest = indexed[len(indexed)-1].Time
+		}
+		return indexed, oldest, len(indexed)
+	}
 	r, err := l.setQLogReader(ctx, params.olderThan)
 	if err != nil {
 		l.logger.ErrorContext(ctx, "searching files", slogutil.KeyError, err)
@@ -332,6 +354,10 @@ func (l *queryLog) readNextEntry(
 		return nil, 0, err
 	}
 
+	return l.matchLine(ctx, line, params, cache)
+}
+
+func (l *queryLog) matchLine(ctx context.Context, line string, params *searchParams, cache clientCache) (e *logEntry, ts int64, err error) {
 	clientFinder := quickMatchClientFinder{
 		client: l.client,
 		cache:  cache,
@@ -374,4 +400,8 @@ func (l *queryLog) readNextEntry(
 	}
 
 	return e, ts, nil
+}
+
+func (s *searchParams) canScan(ctx context.Context, total int) bool {
+	return ctx.Err() == nil && (s.maxFileScanEntries <= 0 || total < s.maxFileScanEntries)
 }

@@ -3,7 +3,6 @@ import type {
     AddUrlRequest,
     AddressesInfo,
     BlockedServicesAll,
-    BlockedServicesArray,
     BlockedServicesSchedule,
     CheckConfigRequest,
     CheckConfigResponse,
@@ -11,9 +10,12 @@ import type {
     ClientDelete,
     ClientUpdate,
     Clients,
-    ClientsFindParams,
     ClientsFindResponse,
     ClientsSearchRequest,
+    ClusterNodes,
+    ClusterStats,
+    ConfigSyncSaveRequest,
+    ConfigSyncStatus,
     DHCPNetInterfaces,
     DNSConfig,
     DhcpConfig,
@@ -29,18 +31,21 @@ import type {
     FilterSetUrl,
     FilterStatus,
     FilteringCheckHostParams,
+    GetClusterLogsParams,
+    GetClusterNodesParams,
+    GetClusterRelease200,
+    GetClusterStatsParams,
     GetQueryLogConfigResponse,
     GetStatsConfigResponse,
     GetVersionRequest,
     InitialConfiguration,
-    LanguageSettings,
     Login,
     MobileConfigDoHParams,
     MobileConfigDoTParams,
+    ParentalConfig,
     ParentalStatus200,
     ProfileInfo,
     QueryLog,
-    QueryLogConfig,
     QueryLogParams,
     RemoveUrlRequest,
     RewriteEntryBody,
@@ -48,16 +53,22 @@ import type {
     RewriteSettings,
     RewriteSettingsBody,
     RewriteUpdateBody,
+    Rollout,
+    SafeBrowsingConfig,
     SafeSearchConfig,
     SafebrowsingStatus200,
     ServerStatus,
     SetProtectionRequest,
     SetRulesRequest,
     Stats,
-    StatsConfig,
     StatsParams,
     TlsConfig,
     TlsConfigBody,
+    UpstreamRuleGroup,
+    UpstreamRuleGroupIDRequest,
+    UpstreamRuleGroupsStatus,
+    UpstreamRuleTestRequest,
+    UpstreamRuleTestResponse,
     UpstreamsConfig,
     UpstreamsConfigResponse,
     VersionInfo,
@@ -194,6 +205,310 @@ export const beginUpdate = async (options?: RequestInit): Promise<void> => {
     });
 };
 
+export const getUpstreamRuleGroupsStatusUrl = () => {
+    return `control/upstream_rules/status`;
+};
+
+/**
+ * @summary Get upstream DNS rule groups
+ */
+export const upstreamRuleGroupsStatus = async (
+    options?: RequestInit,
+): Promise<UpstreamRuleGroupsStatus> => {
+    return customFetch<UpstreamRuleGroupsStatus>(getUpstreamRuleGroupsStatusUrl(), {
+        ...options,
+        method: 'GET',
+    });
+};
+
+export const getUpstreamRuleGroupSaveUrl = () => {
+    return `control/upstream_rules/save`;
+};
+
+/**
+ * @summary Create or update an upstream DNS rule group
+ */
+export const upstreamRuleGroupSave = async (
+    upstreamRuleGroup: UpstreamRuleGroup,
+    options?: RequestInit,
+): Promise<UpstreamRuleGroup> => {
+    return customFetch<UpstreamRuleGroup>(getUpstreamRuleGroupSaveUrl(), {
+        ...options,
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...options?.headers },
+        body: JSON.stringify(upstreamRuleGroup),
+    });
+};
+
+export const getUpstreamRuleGroupDeleteUrl = () => {
+    return `control/upstream_rules/delete`;
+};
+
+/**
+ * @summary Delete an upstream DNS rule group
+ */
+export const upstreamRuleGroupDelete = async (
+    upstreamRuleGroupIDRequest: UpstreamRuleGroupIDRequest,
+    options?: RequestInit,
+): Promise<void> => {
+    return customFetch<void>(getUpstreamRuleGroupDeleteUrl(), {
+        ...options,
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...options?.headers },
+        body: JSON.stringify(upstreamRuleGroupIDRequest),
+    });
+};
+
+export const getUpstreamRuleGroupRefreshUrl = () => {
+    return `control/upstream_rules/refresh`;
+};
+
+/**
+ * @summary Refresh an upstream DNS rule subscription
+ */
+export const upstreamRuleGroupRefresh = async (
+    upstreamRuleGroupIDRequest: UpstreamRuleGroupIDRequest,
+    options?: RequestInit,
+): Promise<UpstreamRuleGroup> => {
+    return customFetch<UpstreamRuleGroup>(getUpstreamRuleGroupRefreshUrl(), {
+        ...options,
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...options?.headers },
+        body: JSON.stringify(upstreamRuleGroupIDRequest),
+    });
+};
+
+export const getUpstreamRuleTestUrl = () => {
+    return `control/upstream_rules/test`;
+};
+
+/**
+ * @summary Test which upstream DNS rule group matches a domain
+ */
+export const upstreamRuleTest = async (
+    upstreamRuleTestRequest: UpstreamRuleTestRequest,
+    options?: RequestInit,
+): Promise<UpstreamRuleTestResponse> => {
+    return customFetch<UpstreamRuleTestResponse>(getUpstreamRuleTestUrl(), {
+        ...options,
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...options?.headers },
+        body: JSON.stringify(upstreamRuleTestRequest),
+    });
+};
+
+export const getConfigSyncStatusUrl = () => {
+    return `control/config_sync/status`;
+};
+
+/**
+ * @summary Get configuration synchronization status
+ */
+export const configSyncStatus = async (options?: RequestInit): Promise<ConfigSyncStatus> => {
+    return customFetch<ConfigSyncStatus>(getConfigSyncStatusUrl(), {
+        ...options,
+        method: 'GET',
+    });
+};
+
+export const getConfigSyncSaveUrl = () => {
+    return `control/config_sync/save`;
+};
+
+/**
+ * @summary Save the local synchronization role and secondary links
+ */
+export const configSyncSave = async (
+    configSyncSaveRequest: ConfigSyncSaveRequest,
+    options?: RequestInit,
+): Promise<ConfigSyncStatus> => {
+    return customFetch<ConfigSyncStatus>(getConfigSyncSaveUrl(), {
+        ...options,
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...options?.headers },
+        body: JSON.stringify(configSyncSaveRequest),
+    });
+};
+
+export const getConfigSyncNowUrl = () => {
+    return `control/config_sync/sync`;
+};
+
+/**
+ * @summary Push the primary configuration to all secondary servers
+ */
+export const configSyncNow = async (options?: RequestInit): Promise<void> => {
+    return customFetch<void>(getConfigSyncNowUrl(), {
+        ...options,
+        method: 'POST',
+    });
+};
+
+export const getConfigSyncRegenerateUrl = () => {
+    return `control/config_sync/regenerate`;
+};
+
+/**
+ * @summary Regenerate the secondary pairing token
+ */
+export const configSyncRegenerate = async (options?: RequestInit): Promise<ConfigSyncStatus> => {
+    return customFetch<ConfigSyncStatus>(getConfigSyncRegenerateUrl(), {
+        ...options,
+        method: 'POST',
+    });
+};
+
+export const getConfigSyncReceiveUrl = () => {
+    return `control/config_sync/receive`;
+};
+
+/**
+ * Authenticates with the pairing token in the Bearer header.
+ * @summary Receive a primary configuration on a secondary server
+ */
+export const configSyncReceive = async (
+    configSyncReceiveBody: string,
+    options?: RequestInit,
+): Promise<void> => {
+    return customFetch<void>(getConfigSyncReceiveUrl(), {
+        ...options,
+        method: 'POST',
+        headers: { 'Content-Type': 'application/yaml', ...options?.headers },
+        body: JSON.stringify(configSyncReceiveBody),
+    });
+};
+
+export const getGetClusterReleaseUrl = () => {
+    return `control/cluster/latest`;
+};
+
+export const getClusterRelease = async (options?: RequestInit): Promise<GetClusterRelease200> => {
+    return customFetch<GetClusterRelease200>(getGetClusterReleaseUrl(), {
+        ...options,
+        method: 'GET',
+    });
+};
+
+export const getGetRolloutUrl = () => {
+    return `control/cluster/progress`;
+};
+
+export const getRollout = async (options?: RequestInit): Promise<Rollout> => {
+    return customFetch<Rollout>(getGetRolloutUrl(), {
+        ...options,
+        method: 'GET',
+    });
+};
+
+export const getStartRolloutUrl = () => {
+    return `control/cluster/rollout`;
+};
+
+export const startRollout = async (rollout: Rollout, options?: RequestInit): Promise<Rollout> => {
+    return customFetch<Rollout>(getStartRolloutUrl(), {
+        ...options,
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...options?.headers },
+        body: JSON.stringify(rollout),
+    });
+};
+
+export const getGetClusterStatsUrl = (params: GetClusterStatsParams) => {
+    const normalizedParams = new URLSearchParams();
+
+    Object.entries(params || {}).forEach(([key, value]) => {
+        if (value !== undefined) {
+            normalizedParams.append(key, value === null ? 'null' : String(value));
+        }
+    });
+
+    const stringifiedParams = normalizedParams.toString();
+
+    return stringifiedParams.length > 0
+        ? `control/cluster/stats?${stringifiedParams}`
+        : `control/cluster/stats`;
+};
+
+/**
+ * @summary Get statistics for one paired server or all available servers
+ */
+export const getClusterStats = async (
+    params: GetClusterStatsParams,
+    options?: RequestInit,
+): Promise<ClusterStats> => {
+    return customFetch<ClusterStats>(getGetClusterStatsUrl(params), {
+        ...options,
+        method: 'GET',
+    });
+};
+
+export const getGetClusterNodesUrl = (params?: GetClusterNodesParams) => {
+    const normalizedParams = new URLSearchParams();
+
+    Object.entries(params || {}).forEach(([key, value]) => {
+        if (value !== undefined) {
+            normalizedParams.append(key, value === null ? 'null' : String(value));
+        }
+    });
+
+    const stringifiedParams = normalizedParams.toString();
+
+    return stringifiedParams.length > 0
+        ? `control/cluster/nodes?${stringifiedParams}`
+        : `control/cluster/nodes`;
+};
+
+/**
+ * @summary getClusterNodes
+ */
+export const getClusterNodes = async (
+    params?: GetClusterNodesParams,
+    options?: RequestInit,
+): Promise<ClusterNodes> => {
+    return customFetch<ClusterNodes>(getGetClusterNodesUrl(params), {
+        ...options,
+        method: 'GET',
+    });
+};
+
+export const getGetClusterLogsUrl = (params?: GetClusterLogsParams) => {
+    const normalizedParams = new URLSearchParams();
+
+    Object.entries(params || {}).forEach(([key, value]) => {
+        const explodeParameters = ['reason'];
+
+        if (Array.isArray(value) && explodeParameters.includes(key)) {
+            value.forEach((v) => {
+                normalizedParams.append(key, v === null ? 'null' : String(v));
+            });
+            return;
+        }
+
+        if (value !== undefined) {
+            normalizedParams.append(key, value === null ? 'null' : String(value));
+        }
+    });
+
+    const stringifiedParams = normalizedParams.toString();
+
+    return stringifiedParams.length > 0
+        ? `control/cluster/logs?${stringifiedParams}`
+        : `control/cluster/logs`;
+};
+
+/**
+ * @summary getClusterLogs
+ */
+export const getClusterLogs = async (
+    params?: GetClusterLogsParams,
+    options?: RequestInit,
+): Promise<QueryLog> => {
+    return customFetch<QueryLog>(getGetClusterLogsUrl(params), {
+        ...options,
+        method: 'GET',
+    });
+};
+
 export const getQueryLogUrl = (params?: QueryLogParams) => {
     const normalizedParams = new URLSearchParams();
 
@@ -229,48 +544,6 @@ export const queryLog = async (
     return customFetch<QueryLog>(getQueryLogUrl(params), {
         ...options,
         method: 'GET',
-    });
-};
-
-export const getQueryLogInfoUrl = () => {
-    return `control/querylog_info`;
-};
-
-/**
- * Deprecated: Use `GET /querylog/config` instead.
- *
- * NOTE: If `interval` was configured by editing configuration file or new
- * HTTP API call `PUT /querylog/config/update` and it's not equal to
- * previous allowed enum values then it will be equal to `90` days for
- * compatibility reasons.
- * @deprecated
- * @summary Get query log parameters
- */
-export const queryLogInfo = async (options?: RequestInit): Promise<QueryLogConfig> => {
-    return customFetch<QueryLogConfig>(getQueryLogInfoUrl(), {
-        ...options,
-        method: 'GET',
-    });
-};
-
-export const getQueryLogConfigUrl = () => {
-    return `control/querylog_config`;
-};
-
-/**
- * Deprecated: Use `PUT /querylog/config/update` instead.
- * @deprecated
- * @summary Set query log parameters
- */
-export const queryLogConfig = async (
-    queryLogConfig?: QueryLogConfig,
-    options?: RequestInit,
-): Promise<void> => {
-    return customFetch<void>(getQueryLogConfigUrl(), {
-        ...options,
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', ...options?.headers },
-        body: JSON.stringify(queryLogConfig),
     });
 };
 
@@ -358,48 +631,6 @@ export const statsReset = async (options?: RequestInit): Promise<void> => {
     return customFetch<void>(getStatsResetUrl(), {
         ...options,
         method: 'POST',
-    });
-};
-
-export const getStatsInfoUrl = () => {
-    return `control/stats_info`;
-};
-
-/**
- * Deprecated: Use `GET /stats/config` instead.
- *
- * NOTE: If `interval` was configured by editing configuration file or new
- * HTTP API call `PUT /stats/config/update` and it's not equal to
- * previous allowed enum values then it will be equal to `90` days for
- * compatibility reasons.
- * @deprecated
- * @summary Get statistics parameters
- */
-export const statsInfo = async (options?: RequestInit): Promise<StatsConfig> => {
-    return customFetch<StatsConfig>(getStatsInfoUrl(), {
-        ...options,
-        method: 'GET',
-    });
-};
-
-export const getStatsConfigUrl = () => {
-    return `control/stats_config`;
-};
-
-/**
- * Deprecated: Use `PUT /stats/config/update` instead.
- * @deprecated
- * @summary Set statistics parameters
- */
-export const statsConfig = async (
-    statsConfig?: StatsConfig,
-    options?: RequestInit,
-): Promise<void> => {
-    return customFetch<void>(getStatsConfigUrl(), {
-        ...options,
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', ...options?.headers },
-        body: JSON.stringify(statsConfig),
     });
 };
 
@@ -798,11 +1029,32 @@ export const filteringCheckHost = async (
     });
 };
 
+export const getSafebrowsingSettingsUrl = () => {
+    return `control/safebrowsing`;
+};
+
+/**
+ * @summary Replace safebrowsing settings
+ */
+export const safebrowsingSettings = async (
+    safeBrowsingConfig: SafeBrowsingConfig,
+    options?: RequestInit,
+): Promise<SafeBrowsingConfig> => {
+    return customFetch<SafeBrowsingConfig>(getSafebrowsingSettingsUrl(), {
+        ...options,
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json', ...options?.headers },
+        body: JSON.stringify(safeBrowsingConfig),
+    });
+};
+
 export const getSafebrowsingEnableUrl = () => {
     return `control/safebrowsing/enable`;
 };
 
 /**
+ * Deprecated: Use `PUT /control/safebrowsing` instead.
+ * @deprecated
  * @summary Enable safebrowsing
  */
 export const safebrowsingEnable = async (options?: RequestInit): Promise<void> => {
@@ -817,6 +1069,8 @@ export const getSafebrowsingDisableUrl = () => {
 };
 
 /**
+ * Deprecated: Use `PUT /control/safebrowsing` instead.
+ * @deprecated
  * @summary Disable safebrowsing
  */
 export const safebrowsingDisable = async (options?: RequestInit): Promise<void> => {
@@ -840,11 +1094,32 @@ export const safebrowsingStatus = async (options?: RequestInit): Promise<Safebro
     });
 };
 
+export const getParentalSettingsUrl = () => {
+    return `control/parental`;
+};
+
+/**
+ * @summary Replace parental filtering settings
+ */
+export const parentalSettings = async (
+    parentalConfig: ParentalConfig,
+    options?: RequestInit,
+): Promise<ParentalConfig> => {
+    return customFetch<ParentalConfig>(getParentalSettingsUrl(), {
+        ...options,
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json', ...options?.headers },
+        body: JSON.stringify(parentalConfig),
+    });
+};
+
 export const getParentalEnableUrl = () => {
     return `control/parental/enable`;
 };
 
 /**
+ * Deprecated: Use `PUT /control/parental` instead.
+ * @deprecated
  * @summary Enable parental filtering
  */
 export const parentalEnable = async (options?: RequestInit): Promise<void> => {
@@ -859,6 +1134,8 @@ export const getParentalDisableUrl = () => {
 };
 
 /**
+ * Deprecated: Use `PUT /control/parental` instead.
+ * @deprecated
  * @summary Disable parental filtering
  */
 export const parentalDisable = async (options?: RequestInit): Promise<void> => {
@@ -879,36 +1156,6 @@ export const parentalStatus = async (options?: RequestInit): Promise<ParentalSta
     return customFetch<ParentalStatus200>(getParentalStatusUrl(), {
         ...options,
         method: 'GET',
-    });
-};
-
-export const getSafesearchEnableUrl = () => {
-    return `control/safesearch/enable`;
-};
-
-/**
- * @deprecated
- * @summary Enable safesearch
- */
-export const safesearchEnable = async (options?: RequestInit): Promise<void> => {
-    return customFetch<void>(getSafesearchEnableUrl(), {
-        ...options,
-        method: 'POST',
-    });
-};
-
-export const getSafesearchDisableUrl = () => {
-    return `control/safesearch/disable`;
-};
-
-/**
- * @deprecated
- * @summary Disable safesearch
- */
-export const safesearchDisable = async (options?: RequestInit): Promise<void> => {
-    return customFetch<void>(getSafesearchDisableUrl(), {
-        ...options,
-        method: 'POST',
     });
 };
 
@@ -1013,38 +1260,6 @@ export const clientsUpdate = async (
     });
 };
 
-export const getClientsFindUrl = (params?: ClientsFindParams) => {
-    const normalizedParams = new URLSearchParams();
-
-    Object.entries(params || {}).forEach(([key, value]) => {
-        if (value !== undefined) {
-            normalizedParams.append(key, value === null ? 'null' : String(value));
-        }
-    });
-
-    const stringifiedParams = normalizedParams.toString();
-
-    return stringifiedParams.length > 0
-        ? `control/clients/find?${stringifiedParams}`
-        : `control/clients/find`;
-};
-
-/**
- * Deprecated: Use `POST /clients/search` instead.
- * @deprecated
- * @summary Get information about clients by their IP addresses or ClientIDs.
-
- */
-export const clientsFind = async (
-    params?: ClientsFindParams,
-    options?: RequestInit,
-): Promise<ClientsFindResponse> => {
-    return customFetch<ClientsFindResponse>(getClientsFindUrl(params), {
-        ...options,
-        method: 'GET',
-    });
-};
-
 export const getClientsSearchUrl = () => {
     return `control/clients/search`;
 };
@@ -1095,24 +1310,6 @@ export const accessSet = async (accessList: AccessList, options?: RequestInit): 
     });
 };
 
-export const getBlockedServicesAvailableServicesUrl = () => {
-    return `control/blocked_services/services`;
-};
-
-/**
- * Deprecated: Use `GET /blocked_services/all` instead.
- * @deprecated
- * @summary Get available services to use for blocking
- */
-export const blockedServicesAvailableServices = async (
-    options?: RequestInit,
-): Promise<BlockedServicesArray> => {
-    return customFetch<BlockedServicesArray>(getBlockedServicesAvailableServicesUrl(), {
-        ...options,
-        method: 'GET',
-    });
-};
-
 export const getBlockedServicesAllUrl = () => {
     return `control/blocked_services/all`;
 };
@@ -1124,43 +1321,6 @@ export const blockedServicesAll = async (options?: RequestInit): Promise<Blocked
     return customFetch<BlockedServicesAll>(getBlockedServicesAllUrl(), {
         ...options,
         method: 'GET',
-    });
-};
-
-export const getBlockedServicesListUrl = () => {
-    return `control/blocked_services/list`;
-};
-
-/**
- * Deprecated: Use `GET /blocked_services/get` instead.
- * @deprecated
- * @summary Get blocked services list
- */
-export const blockedServicesList = async (options?: RequestInit): Promise<BlockedServicesArray> => {
-    return customFetch<BlockedServicesArray>(getBlockedServicesListUrl(), {
-        ...options,
-        method: 'GET',
-    });
-};
-
-export const getBlockedServicesSetUrl = () => {
-    return `control/blocked_services/set`;
-};
-
-/**
- * Deprecated: Use `PUT /blocked_services/update` instead.
- * @deprecated
- * @summary Set blocked services list
- */
-export const blockedServicesSet = async (
-    blockedServicesArray?: BlockedServicesArray,
-    options?: RequestInit,
-): Promise<void> => {
-    return customFetch<void>(getBlockedServicesSetUrl(), {
-        ...options,
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', ...options?.headers },
-        body: JSON.stringify(blockedServicesArray),
     });
 };
 
@@ -1300,45 +1460,6 @@ export const rewriteUpdate = async (
         method: 'PUT',
         headers: { 'Content-Type': 'application/json', ...options?.headers },
         body: JSON.stringify(rewriteUpdateBody),
-    });
-};
-
-export const getChangeLanguageUrl = () => {
-    return `control/i18n/change_language`;
-};
-
-/**
- * Deprecated: Use `PUT /control/profile` instead.
- * @deprecated
- * @summary Change current language.  Argument must be an ISO 639-1 two-letter code.
-
- */
-export const changeLanguage = async (
-    languageSettings?: LanguageSettings,
-    options?: RequestInit,
-): Promise<void> => {
-    return customFetch<void>(getChangeLanguageUrl(), {
-        ...options,
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', ...options?.headers },
-        body: JSON.stringify(languageSettings),
-    });
-};
-
-export const getCurrentLanguageUrl = () => {
-    return `control/i18n/current_language`;
-};
-
-/**
- * Deprecated: Use `GET /control/profile` instead.
- * @deprecated
- * @summary Get currently set language.  Result is ISO 639-1 two-letter code.  Empty result means default language.
-
- */
-export const currentLanguage = async (options?: RequestInit): Promise<LanguageSettings> => {
-    return customFetch<LanguageSettings>(getCurrentLanguageUrl(), {
-        ...options,
-        method: 'GET',
     });
 };
 

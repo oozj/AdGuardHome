@@ -14,7 +14,6 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/AdguardTeam/AdGuardHome/internal/agh"
 	"github.com/AdguardTeam/AdGuardHome/internal/aghalg"
 	"github.com/AdguardTeam/AdGuardHome/internal/aghhttp"
 	"github.com/AdguardTeam/AdGuardHome/internal/aghnet"
@@ -226,7 +225,7 @@ func (web *webAPI) handleInstallCheckConfig(w http.ResponseWriter, r *http.Reque
 }
 
 // handleStaticIP checks and optionally sets a static IP on the interface that
-// owns IP.  cmdCons must not be nil.
+// owns IP.  l and cmdCons must not be nil.
 func handleStaticIP(
 	ctx context.Context,
 	l *slog.Logger,
@@ -257,7 +256,7 @@ func handleStaticIP(
 
 	// Fall through even if we just set the static IP.  Check whether the
 	// interface has a static IP and return the details.
-	isStaticIP, err := aghnet.IfaceHasStaticIP(ctx, cmdCons, interfaceName)
+	isStaticIP, err := aghnet.IfaceHasStaticIP(ctx, l, cmdCons, interfaceName)
 	if err != nil {
 		ipResp.Static = "error"
 		ipResp.Error = err.Error()
@@ -439,7 +438,9 @@ func shutdownSrv3(ctx context.Context, l *slog.Logger, srv *http3.Server) {
 // PasswordMinRunes is the minimum length of user's password in runes.
 const PasswordMinRunes = 8
 
-// Apply new configuration, start DNS server, restart Web server
+// handleInstallConfigure handles the installation configuration request.  It
+// validates the request and then finalizes the installation by applying the
+// provided settings.
 func (web *webAPI) handleInstallConfigure(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	l := web.logger
@@ -529,16 +530,7 @@ func (web *webAPI) finalizeInstall(
 	// moment we'll allow setting up TLS in the initial configuration or the
 	// configuration itself will use HTTPS protocol, because the underlying
 	// functions potentially restart the HTTPS server.
-	err = startMods(
-		ctx,
-		web.baseLogger,
-		web.tlsManager,
-		web.confModifier,
-		web.httpReg,
-		web.conf.workDir,
-		web.hostsContainer,
-		web.conf.mux,
-	)
+	err = web.startMods(ctx)
 	if err != nil {
 		aghhttp.ErrorAndLog(ctx, l, r, w, http.StatusInternalServerError, "%s", err)
 
@@ -548,7 +540,7 @@ func (web *webAPI) finalizeInstall(
 	err = config.write(
 		ctx,
 		web.logger,
-		web.tlsManager,
+		web.tlsManager.ExtendedTLSConfig(),
 		web.auth,
 		web.conf.workDir,
 		web.conf.confPath,
@@ -633,34 +625,45 @@ func decodeApplyConfigReq(r io.Reader) (req *applyConfigReq, restartHTTP bool, e
 	return req, restartHTTP, err
 }
 
-// startMods initializes and starts the DNS server after installation.
-// baseLogger, tlsMgr, confModifier, httpReg, and mux must not be nil.
-func startMods(
-	ctx context.Context,
-	baseLogger *slog.Logger,
-	tlsMgr *tlsManager,
-	confModifier agh.ConfigModifier,
-	httpReg aghhttp.Registrar,
-	workDir string,
-	hc *aghnet.HostsContainer,
-	mux *http.ServeMux,
-) (err error) {
-	statsDir, querylogDir, err := checkStatsAndQuerylogDirs(config, workDir)
+// startMods initializes the DNS and DoH servers and starts the DNS one after
+// installation.
+func (web *webAPI) startMods(ctx context.Context) (err error) {
+	statsDir, querylogDir, err := checkStatsAndQuerylogDirs(config, web.conf.workDir)
 	if err != nil {
+		// Don't wrap the error, because it's informative enough as is.
 		return err
 	}
 
-	err = initDNS(ctx, baseLogger, tlsMgr, confModifier, httpReg, statsDir, querylogDir, hc, mux)
+	err = initDNS(
+		ctx,
+		web.baseLogger,
+		web.tlsManager,
+		web.confModifier,
+		web.httpReg,
+		statsDir,
+		querylogDir,
+		web.hostsContainer,
+	)
 	if err != nil {
+		// Don't wrap the error, because it's informative enough as is.
 		return err
 	}
 
-	tlsMgr.start(ctx)
+	// The web server is already serving requests during the installation, so
+	// set the DoH server before starting the DNS one to avoid a window where
+	// DoH requests are answered by the authentication middleware.
+	doHSrv := newDoHServer(&doHServerConfig{
+		handler: globalContext.dnsServer,
+		logger:  web.baseLogger.With(slogutil.KeyPrefix, "doh_server"),
+		routes:  config.HTTPConfig.DoH.Routes,
+	})
+	web.setDoHServer(doHSrv)
 
-	err = startDNSServer()
+	err = startDNSServer(ctx)
 	if err != nil {
-		closeDNSServer(ctx)
+		closeDNSServer(ctx, web.baseLogger)
 
+		// Don't wrap the error, because it's informative enough as is.
 		return err
 	}
 

@@ -3,7 +3,11 @@ package home
 import (
 	"io"
 	"net/http"
+	"strings"
 
+	"github.com/AdguardTeam/AdGuardHome/internal/cluster"
+	"github.com/AdguardTeam/AdGuardHome/internal/configsync"
+	"github.com/AdguardTeam/golibs/httphdr"
 	"github.com/AdguardTeam/golibs/ioutil"
 	"github.com/c2h5oh/datasize"
 )
@@ -15,6 +19,8 @@ const (
 	// largerReqBodySzLim is the maximum request body size for APIs expecting
 	// larger requests.
 	largerReqBodySzLim datasize.ByteSize = 4 * datasize.MB
+
+	configSyncReqBodySzLim datasize.ByteSize = 32 * datasize.MB
 )
 
 // expectsLargerRequests shows if this request should use a larger body size
@@ -37,14 +43,25 @@ func expectsLargerRequests(r *http.Request) (ok bool) {
 	}
 }
 
+func requestBodySizeLimit(r *http.Request) (limit datasize.ByteSize) {
+	if r.URL.Path == cluster.PackagePath {
+		return cluster.MaxPackage
+	}
+	if r.URL.Path == configsync.ReceivePath {
+		return configSyncReqBodySzLim
+	}
+	if expectsLargerRequests(r) {
+		return largerReqBodySzLim
+	}
+
+	return defaultReqBodySzLim
+}
+
 // limitRequestBody wraps underlying handler h, making it's request's body Read
 // method limited.
 func limitRequestBody(h http.Handler) (limited http.Handler) {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		szLim := defaultReqBodySzLim
-		if expectsLargerRequests(r) {
-			szLim = largerReqBodySzLim
-		}
+		szLim := requestBodySizeLimit(r)
 
 		reader := ioutil.LimitReader(r.Body, szLim.Bytes())
 
@@ -54,5 +71,22 @@ func limitRequestBody(h http.Handler) (limited http.Handler) {
 		rr.Body = io.NopCloser(reader)
 
 		h.ServeHTTP(w, rr)
+	})
+}
+
+// noCacheHeaders is a middleware that sets the headers preventing caching of
+// the dynamic API responses.  h must not be nil.
+func noCacheHeaders(h http.Handler) (wrapped http.Handler) {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		p := r.URL.Path
+
+		if strings.HasPrefix(p, "/control/") || strings.HasPrefix(p, "/apple/") {
+			hdr := w.Header()
+			hdr.Set(httphdr.CacheControl, "no-store, no-cache, must-revalidate, proxy-revalidate")
+			hdr.Set(httphdr.Pragma, "no-cache")
+			hdr.Set(httphdr.Expires, "0")
+		}
+
+		h.ServeHTTP(w, r)
 	})
 }

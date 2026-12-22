@@ -1,14 +1,20 @@
 import { createMemo } from 'solid-js';
 import { useNavigate } from '@solidjs/router';
-import cn from 'clsx';
 
 import intl from 'panel/common/intl';
 import { dnsConfigState, togglePrivatePtrResolvers } from 'panel/stores/dnsConfig';
+import { addWarningToast } from 'panel/stores/toasts';
 import { settingsState, testUpstreamWithFormValues } from 'panel/stores/settings';
 import { Button } from 'panel/common/ui/Button';
 import { SettingRow } from 'panel/common/ui/SettingRow';
 import { useDialog } from 'panel/hooks/useDialog';
-import { getUpstreamModeSummary, getUpstreamServersSummary, getTtlSummary } from '../helpers';
+import { useSwitchState } from 'panel/hooks/useSwitchState';
+import {
+    getUpstreamModeSummary,
+    getUpstreamServersSummary,
+    getTtlSummary,
+    hasUsablePrivatePtrUpstreams,
+} from '../helpers';
 import theme from 'panel/lib/theme';
 
 import { UpstreamModeDialog } from './blocks/UpstreamModeDialog';
@@ -43,11 +49,57 @@ export const Upstream = () => {
 
     const processing = () => dnsConfigState.processingSetConfig;
 
+    const [privatePtrEnabled, setPrivatePtrEnabled] = useSwitchState(
+        () => dnsConfigState.use_private_ptr_resolvers,
+        processing,
+    );
+
+    /**
+     * Enabling without a single usable server cannot work — the backend rejects
+     * the request — so the user is taken to the page where the servers are set
+     * up.  Disabling always goes through.
+     */
+    const handlePrivatePtrResolversToggle = (checked: boolean) => {
+        if (!checked) {
+            setPrivatePtrEnabled(false);
+            togglePrivatePtrResolvers();
+
+            return;
+        }
+
+        const canResolve = hasUsablePrivatePtrUpstreams(
+            dnsConfigState.local_ptr_upstreams,
+            dnsConfigState.default_local_ptr_upstreams,
+        );
+        if (!canResolve) {
+            setPrivatePtrEnabled(false);
+            addWarningToast({
+                error: intl.getMessage('dns_private_reverse_no_default_resolvers'),
+            });
+            navigate(Paths.DnsPrivateReverse);
+
+            return;
+        }
+
+        setPrivatePtrEnabled(true);
+        togglePrivatePtrResolvers();
+    };
+
     return (
         <div>
-            <h2 class={cn(theme.layout.subtitle, theme.title.h5, theme.title.h4_tablet)}>
-                {intl.getMessage('upstream_dns')}
-            </h2>
+            <SettingRow
+                variant="link"
+                id="server_addresses"
+                title={intl.getMessage('cluster_default')}
+                description={intl.getMessage('cluster_default_desc')}
+                value={serverAddressesValue()}
+                onClick={serverAddressesDialog.openDialog}
+            />
+            <ServerAddressesDialog
+                open={serverAddressesDialog.open}
+                onClose={serverAddressesDialog.closeDialog}
+                processing={processing()}
+            />
 
             <SettingRow
                 variant="link"
@@ -56,15 +108,6 @@ export const Upstream = () => {
                 description={intl.getMessage('dns_upstream_mode_desc')}
                 value={upstreamModeValue()}
                 onClick={upstreamModeDialog.openDialog}
-            />
-
-            <SettingRow
-                variant="link"
-                id="server_addresses"
-                title={intl.getMessage('dns_server_addresses')}
-                description={intl.getMessage('dns_server_addresses_desc')}
-                value={serverAddressesValue()}
-                onClick={serverAddressesDialog.openDialog}
             />
 
             <SettingRow
@@ -95,8 +138,8 @@ export const Upstream = () => {
                         <p>{intl.getMessage('dns_private_reverse_resolvers_disabled_desc')}</p>
                     </>
                 }
-                checked={dnsConfigState.use_private_ptr_resolvers}
-                onChange={() => togglePrivatePtrResolvers()}
+                checked={privatePtrEnabled()}
+                onChange={handlePrivatePtrResolversToggle}
                 onClick={() => navigate(Paths.DnsPrivateReverse)}
                 divider
             />
@@ -135,11 +178,6 @@ export const Upstream = () => {
             <UpstreamModeDialog
                 open={upstreamModeDialog.open}
                 onClose={upstreamModeDialog.closeDialog}
-                processing={processing()}
-            />
-            <ServerAddressesDialog
-                open={serverAddressesDialog.open}
-                onClose={serverAddressesDialog.closeDialog}
                 processing={processing()}
             />
             <FallbackDnsDialog

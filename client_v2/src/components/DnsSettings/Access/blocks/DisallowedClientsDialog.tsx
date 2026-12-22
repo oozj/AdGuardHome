@@ -46,9 +46,11 @@ export const DisallowedClientsDialog = (props: Props) => {
             }
             onClose={props.onClose}
             onSubmit={() => {
-                field.submitIfValid((v) => {
-                    setAccessList({ disallowed_clients: v });
-                    untrack(() => props.onClose());
+                field.submitIfValid(async (v) => {
+                    // Closing on a failed save would discard the edit.
+                    if (await setAccessList({ disallowed_clients: v })) {
+                        untrack(() => props.onClose());
+                    }
                 });
             }}
             processing={props.processing}
@@ -62,6 +64,7 @@ export const DisallowedClientsDialog = (props: Props) => {
                     label={intl.getMessage('dns_disallowed_clients_label')}
                     size="medium"
                     errorMessage={field.error()}
+                    onCard
                 />
             </div>
         </ConfigDialog>

@@ -1,0 +1,40 @@
+.row {
+    display: flex;
+    align-items: center;
+    min-width: 0;
+    gap: 8px;
+
+    @media (min-width: 768px) {
+        gap: 12px;
+    }
+}
+
+.picker {
+    flex: 0 0 clamp(116px, 36%, 224px);
+    min-width: 0;
+}
+
+.row .field {
+    flex: 1 1 0;
+    min-width: 0;
+    overflow: visible;
+}
+
+@media (max-width: 479px) {
+    .picker,
+    .compact {
+        [data-scope='select'][data-part='trigger'] {
+            padding-left: 8px;
+            gap: 4px;
+        }
+
+        [data-scope='select'][data-part='indicator'] {
+            padding-right: 6px;
+        }
+    }
+
+    .row .field input {
+        min-width: 0;
+        padding-inline: 6px;
+    }
+}

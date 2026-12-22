@@ -1,0 +1,47 @@
+.section {
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+    margin-bottom: 32px;
+    padding: 0 16px;
+
+    @media (min-width: 1024px) {
+        padding: 0;
+    }
+
+    p {
+        margin: 0;
+        color: var(--default-secondary-text);
+    }
+}
+
+.row,
+.actions {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    flex-wrap: wrap;
+}
+
+.row {
+    justify-content: space-between;
+
+    button {
+        width: auto;
+        min-width: 0;
+    }
+}
+
+.actions button {
+    width: auto;
+    min-width: 112px;
+}
+
+.name {
+    min-width: 0;
+    overflow-wrap: anywhere;
+
+    > div {
+        color: var(--default-secondary-text);
+    }
+}

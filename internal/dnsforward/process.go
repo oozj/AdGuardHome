@@ -197,6 +197,8 @@ func (s *Server) processDDRQuery(
 // similar to examples provided by the [draft standard].
 //
 // TODO(a.meshkov):  Consider setting the priority values based on the protocol.
+// TODO(m.kazantsev):  Actually use the effective DoH routes configuration for
+// DDR advertisements.
 //
 // [draft standard]: https://www.ietf.org/archive/id/draft-ietf-add-ddr-10.html.
 func (s *Server) makeDDRResponse(req *dns.Msg) (resp *dns.Msg) {
@@ -228,7 +230,7 @@ func (s *Server) makeDDRResponse(req *dns.Msg) (resp *dns.Msg) {
 
 	s.appendDoTResolvers(req, resp, domainName)
 
-	for _, addr := range s.dnsProxy.QUICListenAddr {
+	for _, addr := range s.conf.TLSConf.QUICListenAddrs {
 		values := []dns.SVCBKeyValue{
 			&dns.SVCBAlpn{Alpn: []string{"doq"}},
 			&dns.SVCBPort{Port: uint16(addr.Port)},
@@ -251,28 +253,29 @@ func (s *Server) makeDDRResponse(req *dns.Msg) (resp *dns.Msg) {
 // server's TLS certificate contains IP addresses.  req and resp must not be
 // nil.
 func (s *Server) appendDoTResolvers(req, resp *dns.Msg, domainName string) {
-	hasIPAddrs := s.tlsConfigProvider.HasIPAddrs()
+	if !s.tlsManager.HasIPAddrs() {
+		return
+	}
 
-	if hasIPAddrs {
-		// Only add DNS-over-TLS resolvers in case the certificate contains IP
-		// addresses.
-		//
-		// See https://github.com/AdguardTeam/AdGuardHome/issues/4927.
-		for _, addr := range s.dnsProxy.TLSListenAddr {
-			values := []dns.SVCBKeyValue{
-				&dns.SVCBAlpn{Alpn: []string{"dot"}},
-				&dns.SVCBPort{Port: uint16(addr.Port)},
-			}
-
-			ans := &dns.SVCB{
-				Hdr:      s.hdr(req, dns.TypeSVCB),
-				Priority: 1,
-				Target:   domainName,
-				Value:    values,
-			}
-
-			resp.Answer = append(resp.Answer, ans)
+	// Only add DNS-over-TLS resolvers in case the certificate contains IP
+	// addresses.
+	//
+	// See https://github.com/AdguardTeam/AdGuardHome/issues/4927.
+	for _, addr := range s.conf.TLSConf.TLSListenAddrs {
+		values := []dns.SVCBKeyValue{
+			&dns.SVCBAlpn{Alpn: []string{"dot"}},
+			&dns.SVCBPort{Port: uint16(addr.Port)},
 		}
+
+		ans := &dns.SVCB{
+			Hdr:      s.hdr(req, dns.TypeSVCB),
+			Priority: 1,
+			Target:   domainName,
+			Value:    values,
+		}
+
+		resp.Answer = append(resp.Answer, ans)
+
 	}
 }
 
@@ -478,10 +481,10 @@ func (s *Server) processUpstream(
 		return resultCodeFinish
 	}
 
-	s.setCustomUpstream(ctx, l, pctx, dctx.clientID)
+	prx, releaseUpstreamRules := s.setCustomUpstream(ctx, l, pctx, dctx.clientID)
+	defer releaseUpstreamRules()
 
 	// Process the request further since it wasn't filtered.
-	prx := s.proxy()
 	if prx == nil {
 		dctx.err = srvClosedErr
 
@@ -527,23 +530,40 @@ func (s *Server) setCustomUpstream(
 	l *slog.Logger,
 	pctx *proxy.DNSContext,
 	clientID string,
-) {
-	if !pctx.Addr.IsValid() || s.conf.ClientsContainer == nil {
-		return
+) (prx *proxy.Proxy, release func()) {
+	if pctx.Addr.IsValid() && s.conf.ClientsContainer != nil {
+		cliAddr := pctx.Addr.Addr()
+		upsConf := s.conf.ClientsContainer.CustomUpstreamConfig(clientID, cliAddr)
+		if upsConf != nil {
+			l.DebugContext(
+				ctx,
+				"using custom upstreams for client with",
+				"ip", cliAddr,
+				"client_id", clientID,
+			)
+
+			pctx.CustomUpstreamConfig = upsConf
+
+			return s.proxy(), func() {}
+		}
 	}
 
-	cliAddr := pctx.Addr.Addr()
-	upsConf := s.conf.ClientsContainer.CustomUpstreamConfig(clientID, cliAddr)
+	if pctx.Req == nil || len(pctx.Req.Question) == 0 {
+		return s.proxy(), func() {}
+	}
+
+	s.serverLock.RLock()
+	runtime := s.upstreamRules
+	upsConf := runtime.customConfig(pctx.Req.Question[0].Name)
 	if upsConf != nil {
-		l.DebugContext(
-			ctx,
-			"using custom upstreams for client with",
-			"ip", cliAddr,
-			"client_id", clientID,
-		)
-
+		l.DebugContext(ctx, "using custom upstreams for QNAME rule group")
 		pctx.CustomUpstreamConfig = upsConf
+
+		return s.dnsProxy, s.serverLock.RUnlock
 	}
+	s.serverLock.RUnlock()
+
+	return s.proxy(), func() {}
 }
 
 // Apply filtering logic after we have received response from upstream servers.

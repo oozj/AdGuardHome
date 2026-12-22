@@ -3,6 +3,7 @@ import cn from 'clsx';
 
 import intl from 'panel/common/intl';
 import theme from 'panel/lib/theme';
+import searchRow from 'panel/common/controls/SearchRow.module.pcss';
 import { Input } from 'panel/common/controls/Input';
 import { Button } from 'panel/common/ui/Button';
 import { Icon } from 'panel/common/ui/Icon';
@@ -11,7 +12,9 @@ import { FaqTooltip } from 'panel/common/ui/FaqTooltip';
 import { InlineLoader } from 'panel/common/ui/Loader';
 import { IOption } from 'panel/lib/helpers/utils';
 import { DEBOUNCE_FILTER_TIMEOUT } from 'panel/helpers/constants';
-import { useIsMobile } from 'panel/hooks/useIsMobile';
+import { useIsMobile } from 'panel/hooks/useMediaQuery';
+import { queryLogsState, selectLogNode } from 'panel/stores/queryLogs';
+import { nodeLabel } from 'panel/helpers/nodeLabel';
 
 import s from './Header.module.pcss';
 
@@ -106,16 +109,31 @@ const REASON_OPTIONS = [
 
 export const Header = (props: Props) => {
     const [searchValue, setSearchValue] = createSignal(untrack(() => props.currentSearch));
+    // The store echo of a submitted search must not overwrite text the user
+    // has typed since. The parent trims the value, so compare the same form.
+    const [lastSubmitted, setLastSubmitted] = createSignal<string | null>(null);
     let debounceTimer: ReturnType<typeof setTimeout> | null = null;
     const isMobile = useIsMobile();
 
     createEffect(
         on(
             () => props.currentSearch,
-            (value) => setSearchValue(value),
+            (value) => {
+                if (value === lastSubmitted()) {
+                    return;
+                }
+                setLastSubmitted(value);
+                setSearchValue(value);
+            },
             { defer: true },
         ),
     );
+
+    const submitSearch = (value: string) => {
+        const trimmed = value.trim();
+        setLastSubmitted(trimmed);
+        props.onSearch(trimmed);
+    };
 
     const handleSearchChange = (e: Event) => {
         const value = (e.target as HTMLInputElement).value;
@@ -126,7 +144,7 @@ export const Header = (props: Props) => {
         }
 
         debounceTimer = setTimeout(() => {
-            props.onSearch(value);
+            submitSearch(value);
         }, DEBOUNCE_FILTER_TIMEOUT);
     };
 
@@ -135,7 +153,7 @@ export const Header = (props: Props) => {
             clearTimeout(debounceTimer);
         }
         setSearchValue('');
-        props.onSearch('');
+        submitSearch('');
     };
 
     onCleanup(() => {
@@ -144,6 +162,12 @@ export const Header = (props: Props) => {
         }
     });
 
+    const nodeOptions = createMemo(() =>
+        queryLogsState.nodes.map((value) => ({
+            value,
+            label: nodeLabel(value),
+        })),
+    );
     const selectedStatus = createMemo(
         () => STATUS_OPTIONS.find((opt) => opt.value === props.currentStatus) || STATUS_OPTIONS[0],
     );
@@ -153,16 +177,43 @@ export const Header = (props: Props) => {
 
     return (
         <div class={s.header}>
-            <h1 class={cn(theme.layout.title, theme.title.h4, theme.title.h3_tablet, s.title)}>
-                {intl.getMessage('query_log')}
-            </h1>
+            <div class={s.heading}>
+                <h1 class={cn(theme.layout.title, theme.title.h4, theme.title.h3_tablet, s.title)}>
+                    {intl.getMessage('query_log')}
+                </h1>
+                <Show when={queryLogsState.missing.length}>
+                    <span role="status" class={cn(s.missing, theme.text.t3)}>
+                        {intl.getMessage('cluster_missing', {
+                            nodes: queryLogsState.missing.map(nodeLabel).join(', '),
+                        })}
+                    </span>
+                </Show>
+            </div>
 
             <div class={s.actions}>
-                <div class={s.searchWrapper}>
+                <div class={cn(searchRow.row, s.searchWrapper)} data-testid="query-log-search-row">
+                    <Show when={nodeOptions().length}>
+                        <div class={searchRow.picker} data-testid="query-log-node-filter">
+                            <Select
+                                size="responsive"
+                                options={nodeOptions()}
+                                value={
+                                    nodeOptions().find((n) => n.value === queryLogsState.node) ||
+                                    nodeOptions()[0]
+                                }
+                                onChange={(option: IOption<string>) =>
+                                    void selectLogNode(option.value)
+                                }
+                                menuSize="medium"
+                                optionTestIdPrefix="query-log-node-option"
+                            />
+                        </div>
+                    </Show>
+
                     <Input
                         data-testid="query-log-search-input"
                         type="text"
-                        class={s.searchField}
+                        class={searchRow.field}
                         placeholder={intl.getMessage('domain_or_client')}
                         value={searchValue()}
                         onInput={handleSearchChange}
@@ -191,25 +242,17 @@ export const Header = (props: Props) => {
                                     <InlineLoader class={s.searchLoader} />
                                 </Show>
 
-                                <FaqTooltip text={intl.getMessage('query_log_strict_search')} />
+                                <FaqTooltip text={intl.getMessage('stats_strict_search')} />
                             </div>
                         }
                     />
-
-                    <Button
-                        data-testid="query-log-refresh-button-mobile"
-                        class={s.refreshMobileButton}
-                        variant="primary"
-                        size="small"
-                        onClick={props.onRefresh}
-                        disabled={props.isLoading}
-                    >
-                        <Icon icon="refresh" class={s.refreshMobileIcon} />
-                    </Button>
                 </div>
 
                 <div class={s.filters}>
-                    <div class={s.filterField} data-testid="query-log-status-filter">
+                    <div
+                        class={cn(s.filterField, searchRow.compact)}
+                        data-testid="query-log-status-filter"
+                    >
                         <Select
                             size="responsive"
                             options={STATUS_OPTIONS}
@@ -225,7 +268,10 @@ export const Header = (props: Props) => {
                         />
                     </div>
 
-                    <div class={s.filterField} data-testid="query-log-reason-filter">
+                    <div
+                        class={cn(s.filterField, s.reasonField, searchRow.compact)}
+                        data-testid="query-log-reason-filter"
+                    >
                         <Select
                             size="responsive"
                             options={REASON_OPTIONS}
@@ -240,11 +286,24 @@ export const Header = (props: Props) => {
                             class={s.filterSelect}
                         />
                     </div>
+                    <Button
+                        data-testid="query-log-refresh-button-mobile"
+                        class={s.refreshMobileButton}
+                        variant="primary"
+                        compact
+                        aria-label={intl.getMessage('refresh_btn')}
+                        size="small"
+                        onClick={props.onRefresh}
+                        disabled={props.isLoading}
+                    >
+                        <Icon icon="refresh" class={s.refreshMobileIcon} />
+                    </Button>
                 </div>
 
                 <Button
                     data-testid="query-log-refresh-button-desktop"
                     class={s.refreshDesktopButton}
+                    compact
                     variant="ghost"
                     size="small"
                     aria-label={intl.getMessage('refresh_btn')}

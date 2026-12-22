@@ -8,7 +8,7 @@ Run `make init` from the project root.
 
 ## `make/`: Makefile scripts
 
-The release channels are: `development` (the default), `edge`, `beta`, and `release`. If verbosity levels aren’t documented here, there are only two: `0`, don’t print anything, and `1`, be verbose.
+The common release channels are: `development` (the default), `edge`, `beta`, and `release`. There is also the `candidate` pseudo-channel which is only used to generate proper versions for the release candidate builds. If verbosity levels aren’t documented here, there are only two: `0`, don’t print anything, and `1`, be verbose.
 
 ### `build-docker.sh`: Build a multi-architecture Docker image
 
@@ -134,8 +134,6 @@ Optional environment:
 
 Optional environment:
 
-- `EXIT_ON_ERROR`: if set to `0`, don’t exit the script after the first encountered error. The default value is `1`.
-
 - `GO`: set an alternative name for the Go compiler.
 
 - `VERBOSE`: verbosity level. `1` shows every command that is run. `2` also shows subcommands. The default value is `0`, don’t be verbose.
@@ -152,6 +150,28 @@ Optional environment:
 
 - `VERBOSE`: verbosity level. `1` shows every command that is run and every Go package that is processed. `2` also shows subcommands. The default value is `0`, don’t be verbose.
 
+### `pack-release.sh`: Pack release files for all platforms
+
+Required environment:
+
+- `CHANNEL`: release channel, see above.
+
+Optional environment:
+
+- `ARCH` and `OS`: space-separated list of architectures and operating systems for which to pack a release. For example, to pack only for 64-bit ARM and AMD on Linux and Darwin:
+
+    ```sh
+    make ARCH='amd64 arm64' OS='darwin linux' … pack-release
+    ```
+
+  The default value is `''`, which means pack everything.
+
+- `DIST_DIR`: the directory to pack a release into. The default value is `dist`.
+
+- `VERBOSE`: `1` to be verbose, `2` to also print environment.
+
+- `VERSION`: release version. Will be set by `version.sh` if it is unset or if it has the default `Makefile` value of `v0.0.0`.
+
 ### `version.sh`: Generate And Print The Current Version
 
 Required environment:
@@ -165,6 +185,8 @@ Required environment:
 Builds the Snapcraft packages from the binaries created by `download.sh`.
 
 Optional environment:
+
+- `EXPECTED_VERSION`: the version that the release build has recorded for the channel.  If set and the binaries have a different version, `build.sh` fails instead of packing the snaps.  By default it’s empty, which means that no check is performed.
 
 - `SNAPCRAFT_CMD`: Overrides the Snapcraft command. Default: `snapcraft`.
 
@@ -203,7 +225,7 @@ Optional environment:
 - `go run ./scripts/translations summary`: show the current locales summary.
 
     > [!NOTE]
-    > The following script may produce false positives because JavaScript uses template literals like `servicesgroup.${group.id}.name`, so the actual key won't be found by substring search.
+    > The following script searches for labels as substrings.  A project whose keys are generated from the base locale, such as `hostlists-registry` whose group map holds every key, always looks complete, so it cannot report orphaned labels.
 
 - `go run ./scripts/translations unused`: show the list of unused strings.
 

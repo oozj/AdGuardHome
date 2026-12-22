@@ -7,9 +7,11 @@ import (
 	"log/slog"
 	"os"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/AdguardTeam/AdGuardHome/internal/aghnet"
+	"github.com/AdguardTeam/AdGuardHome/internal/configmgr"
 	"github.com/AdguardTeam/AdGuardHome/internal/filtering"
 	"github.com/AdguardTeam/golibs/container"
 	"github.com/AdguardTeam/golibs/errors"
@@ -40,8 +42,14 @@ type queryLog struct {
 	// be modified.
 	buffer *container.RingBuffer[*logEntry]
 
+	index       *logIndex
+	stopWorkers context.CancelFunc
+
 	// logFile is the path to the log file.
 	logFile string
+
+	epoch   atomic.Uint64
+	workers sync.WaitGroup
 
 	// bufferLock protects buffer.
 	bufferLock sync.RWMutex
@@ -91,13 +99,23 @@ func (l *queryLog) Start(ctx context.Context) (err error) {
 		l.initWeb()
 	}
 
-	go l.periodicRotate(ctx)
+	workerCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	l.stopWorkers = cancel
+	l.workers.Go(func() { l.periodicRotate(workerCtx) })
+	if l.conf.FileEnabled && indexSupported {
+		l.workers.Go(func() { l.index.run(workerCtx) })
+	}
 
 	return nil
 }
 
 // Shutdown implements the [QueryLog] interface for *queryLog.
 func (l *queryLog) Shutdown(ctx context.Context) (err error) {
+	if l.stopWorkers != nil {
+		l.stopWorkers()
+		l.workers.Wait()
+	}
+	l.index.close()
 	l.confMu.RLock()
 	defer l.confMu.RUnlock()
 
@@ -110,19 +128,6 @@ func (l *queryLog) Shutdown(ctx context.Context) (err error) {
 	}
 
 	return nil
-}
-
-func checkInterval(ivl time.Duration) (ok bool) {
-	// The constants for possible values of query log's rotation interval.
-	const (
-		quarterDay  = timeutil.Day / 4
-		day         = timeutil.Day
-		week        = timeutil.Day * 7
-		month       = timeutil.Day * 30
-		threeMonths = timeutil.Day * 90
-	)
-
-	return ivl == quarterDay || ivl == day || ivl == week || ivl == month || ivl == threeMonths
 }
 
 // validateIvl returns an error if ivl is less than an hour or more than a
@@ -140,17 +145,34 @@ func validateIvl(ivl time.Duration) (err error) {
 }
 
 // WriteDiskConfig implements the [QueryLog] interface for *queryLog.
-func (l *queryLog) WriteDiskConfig(c *Config) {
+func (l *queryLog) WriteDiskConfig(dc *configmgr.QueryLogConfig, dnsConf *configmgr.DNSConfig) {
 	l.confMu.RLock()
 	defer l.confMu.RUnlock()
 
-	*c = *l.conf
+	c := l.conf
+
+	dc.Ignored = c.Ignored.Values()
+	dc.Interval = timeutil.Duration(c.RotationIvl)
+	dc.MemSize = c.MemSize
+	dc.Enabled = c.Enabled
+	dc.FileEnabled = c.FileEnabled
+	dc.IgnoredEnabled = c.Ignored.IsEnabled()
+
+	dnsConf.AnonymizeClientIP = c.AnonymizeClientIP
 }
 
 // Clear memory buffer and remove log files
 func (l *queryLog) clear(ctx context.Context) {
 	l.fileFlushLock.Lock()
 	defer l.fileFlushLock.Unlock()
+	l.epoch.Add(1)
+	defer l.epoch.Add(1)
+	l.fileWriteLock.Lock()
+	defer l.fileWriteLock.Unlock()
+	l.index.mu.Lock()
+	defer l.index.mu.Unlock()
+	l.index.reset(0)
+	l.index.reset(1)
 
 	func() {
 		l.bufferLock.Lock()

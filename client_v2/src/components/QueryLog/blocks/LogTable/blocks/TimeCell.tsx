@@ -1,4 +1,6 @@
 import cn from 'clsx';
+import { Show } from 'solid-js';
+import { nodeLabel } from 'panel/helpers/nodeLabel';
 
 import theme from 'panel/lib/theme';
 import type { NormalizedQueryLogItem } from 'panel/helpers/helpers';
@@ -18,5 +20,13 @@ export const TimeCell = (props: Props) => (
         <span class={cn(s.secondaryLine, s.date, theme.text.t4)}>
             {formatLogDate(props.row.time)}
         </span>
+        <Show when={props.row.source_node}>
+            <span
+                class={cn(theme.text.t4, theme.common.textOverflow)}
+                title={props.row.source_time || props.row.source_node}
+            >
+                {nodeLabel(props.row.source_node)}
+            </span>
+        </Show>
     </div>
 );

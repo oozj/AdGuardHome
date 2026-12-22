@@ -10,6 +10,10 @@ export const RoutePath = {
     Encryption: 'Encryption',
     Dhcp: 'Dhcp',
     Dns: 'Dns',
+    UpstreamRules: 'UpstreamRules',
+    ConfigSync: 'ConfigSync',
+    OnlineUpdates: 'OnlineUpdates',
+    UpstreamRulesEdit: 'UpstreamRulesEdit',
     DnsPrivateReverse: 'DnsPrivateReverse',
     SettingsPage: 'SettingsPage',
     Clients: 'Clients',
@@ -29,12 +33,22 @@ export const RoutePath = {
     ClientsEditProtection: 'ClientsEditProtection',
     ClientsEditBlockedServices: 'ClientsEditBlockedServices',
     ClientsEditSchedule: 'ClientsEditSchedule',
+    TopClients: 'TopClients',
+    TopQueriedDomains: 'TopQueriedDomains',
+    TopBlockedDomains: 'TopBlockedDomains',
+    TopUpstreams: 'TopUpstreams',
+    UpstreamAvgTime: 'UpstreamAvgTime',
 } as const;
 
 export type RoutePathKey = keyof typeof RoutePath;
 
+export type QueryParams = Record<string, string | number | boolean>;
+
 /** Query param key used to pass a target element ID for scroll-to-section navigation. */
 export const SCROLL_QUERY_KEY = 'section';
+
+/** Query param key used to open the TLS setup wizard on the encryption page. */
+export const TLS_WIZARD_QUERY_KEY = 'tlsWizard';
 
 export const Paths: Record<RoutePathKey, string> = {
     Dashboard: pathBuilder('dashboard'),
@@ -43,6 +57,10 @@ export const Paths: Record<RoutePathKey, string> = {
     Encryption: pathBuilder('encryption'),
     Dhcp: pathBuilder('dhcp'),
     Dns: pathBuilder('dns'),
+    UpstreamRules: pathBuilder('upstream_rules'),
+    ConfigSync: pathBuilder('config_sync'),
+    OnlineUpdates: pathBuilder('online_updates'),
+    UpstreamRulesEdit: pathBuilder('upstream_rules/:groupId'),
     DnsPrivateReverse: pathBuilder('dns/private-reverse'),
     SettingsPage: pathBuilder('settings'),
     Clients: pathBuilder('clients'),
@@ -62,6 +80,11 @@ export const Paths: Record<RoutePathKey, string> = {
     ClientsEditProtection: pathBuilder('clients/edit/:clientName/protection'),
     ClientsEditBlockedServices: pathBuilder('clients/edit/:clientName/blocked_services'),
     ClientsEditSchedule: pathBuilder('clients/edit/:clientName/blocked_services/schedule'),
+    TopClients: pathBuilder('top_clients'),
+    TopQueriedDomains: pathBuilder('top_queried_domains'),
+    TopBlockedDomains: pathBuilder('top_blocked_domains'),
+    TopUpstreams: pathBuilder('top_upstreams'),
+    UpstreamAvgTime: pathBuilder('upstream_avg_time'),
 };
 
 export type LinkParams = Partial<Record<string, string | number>>;

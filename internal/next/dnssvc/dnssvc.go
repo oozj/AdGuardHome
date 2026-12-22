@@ -22,6 +22,7 @@ import (
 	"github.com/AdguardTeam/golibs/errors"
 	"github.com/AdguardTeam/golibs/logutil/slogutil"
 	"github.com/AdguardTeam/golibs/netutil"
+	"github.com/c2h5oh/datasize"
 )
 
 // Service is the AdGuard Home DNS service.  A nil *Service is a valid
@@ -42,6 +43,11 @@ type Service struct {
 
 	// The fields below have been used to create proxy and are saved to return
 	// them in [Service.Config].
+
+	// initialAddrs is the list of addresses that the service was configured to
+	// listen on.  It may have a zero port, in which case the real port will be
+	// set in [Service.Start].
+	initialAddrs []netip.AddrPort
 
 	bootstraps          []string
 	bootstrapResolvers  []*upstream.UpstreamResolver
@@ -74,12 +80,13 @@ func New(c *Config) (svc *Service, err error) {
 		proxyConf: &proxy.Config{
 			UpstreamMode:   c.UpstreamMode,
 			DNS64Prefs:     c.DNS64Prefixes,
-			CacheSizeBytes: c.CacheSize,
+			CacheSizeBytes: datasize.ByteSize(c.CacheSize),
 			CacheEnabled:   c.CacheEnabled,
 			RefuseAny:      c.RefuseAny,
 			DNSSECEnabled:  c.DNSSECEnabled,
 			UseDNS64:       c.UseDNS64,
 		},
+		initialAddrs:        c.Addresses,
 		bootstraps:          c.BootstrapServers,
 		upstreams:           c.UpstreamServers,
 		upstreamTimeout:     c.UpstreamTimeout,
@@ -257,19 +264,12 @@ func (svc *Service) Shutdown(ctx context.Context) (err error) {
 func (svc *Service) Config() (c *Config) {
 	// TODO(a.garipov): Do we need to get the TCP addresses separately?
 
-	var addrs []netip.AddrPort
+	addrs := svc.initialAddrs
 	if svc.running.Load() {
 		udpAddrs := svc.proxy.Addrs(proxy.ProtoUDP)
 		addrs = make([]netip.AddrPort, len(udpAddrs))
 		for i, a := range udpAddrs {
 			addrs[i] = a.(*net.UDPAddr).AddrPort()
-		}
-	} else {
-		conf := svc.proxy.Config
-		udpAddrs := conf.UDPListenAddr
-		addrs = make([]netip.AddrPort, len(udpAddrs))
-		for i, a := range udpAddrs {
-			addrs[i] = a.AddrPort()
 		}
 	}
 
@@ -282,7 +282,7 @@ func (svc *Service) Config() (c *Config) {
 		UpstreamServers:     svc.upstreams,
 		DNS64Prefixes:       svc.proxyConf.DNS64Prefs,
 		UpstreamTimeout:     svc.upstreamTimeout,
-		CacheSize:           svc.proxyConf.CacheSizeBytes,
+		CacheSize:           int(svc.proxyConf.CacheSizeBytes),
 		BootstrapPreferIPv6: svc.bootstrapPreferIPv6,
 		CacheEnabled:        svc.proxyConf.CacheEnabled,
 		RefuseAny:           svc.proxyConf.RefuseAny,

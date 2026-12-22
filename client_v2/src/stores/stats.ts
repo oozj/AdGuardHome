@@ -2,6 +2,8 @@ import { createStore } from 'solid-js/store';
 import { untrack } from 'solid-js';
 import {
     stats,
+    getClusterNodes,
+    getClusterStats,
     getStatsConfig as fetchStatsConfig,
     putStatsConfig,
     statsReset,
@@ -10,6 +12,7 @@ import {
 import { addErrorToast, addSuccessToast } from './toasts';
 import intl from 'panel/common/intl';
 import { DAY, HOUR, STATS_INTERVALS_DAYS, TIME_UNITS } from 'panel/helpers/constants';
+import { clampStatsPeriod } from 'panel/helpers/statistics';
 import {
     normalizeTopStats,
     normalizeTopClients,
@@ -21,10 +24,18 @@ import type { GetStatsConfigResponse } from 'panel/api/model/getStatsConfigRespo
 import type { ClientFindSubEntry } from 'panel/api/model/clientFindSubEntry';
 
 type StatsState = {
+    nodes: string[];
+    node: string;
+    missing: string[];
+    unavailable: boolean;
     processingGetConfig: boolean;
     processingSetConfig: boolean;
     processingStats: boolean;
     processingReset: boolean;
+    /** Whether the stats config (interval etc.) has been fetched from the server. */
+    configLoaded: boolean;
+    configInitialized: boolean;
+    statsInitialized: boolean;
     interval: number;
     customInterval: number | null;
     dnsQueries: number[];
@@ -53,10 +64,17 @@ type StatsState = {
 };
 
 const initialState: StatsState = {
+    nodes: [],
+    node: '',
+    missing: [],
+    unavailable: false,
     processingGetConfig: false,
     processingSetConfig: false,
     processingStats: true,
     processingReset: false,
+    configLoaded: false,
+    configInitialized: false,
+    statsInitialized: false,
     interval: DAY,
     customInterval: null,
     dnsQueries: [],
@@ -83,17 +101,30 @@ const initialState: StatsState = {
 
 const [state, setState] = createStore<StatsState>(initialState);
 
+let latestStatsRequest = 0;
+
 export const getStats = async (period?: number) => {
+    const request = ++latestStatsRequest;
+    const node = period == null ? '' : untrack(() => state.node);
     setState('processingStats', true);
     try {
-        const data = await stats(period != null ? { recent: period } : undefined);
+        // Clamp by the real retention so callers don't have to know it.
+        const recent = period != null ? clampStatsPeriod(period, state.interval) : undefined;
+        const cluster = node ? await getClusterStats({ node, recent }) : undefined;
+        const data = node
+            ? (cluster?.data ?? {})
+            : await stats(recent != null ? { recent } : undefined);
+        if (request !== latestStatsRequest) return;
 
         const normalizedTopClientsList = normalizeTopStats(data.top_clients || []);
         const clientsParams = getParamsForClientsSearch(normalizedTopClientsList, 'name');
-        const clients = await clientsSearch(clientsParams);
+        const clients = normalizedTopClientsList.length ? await clientsSearch(clientsParams) : [];
+        if (request !== latestStatsRequest) return;
         const topClientsWithInfo = addClientInfo(normalizedTopClientsList, clients, 'name');
 
         setState({
+            missing: cluster?.missing ?? [],
+            unavailable: Boolean(node && !cluster?.data),
             dnsQueries: data.dns_queries || [],
             blockedFiltering: data.blocked_filtering || [],
             replacedParental: data.replaced_parental || [],
@@ -117,18 +148,38 @@ export const getStats = async (period?: number) => {
             ),
             topUpstreamsResponses: normalizeTopStats(data.top_upstreams_responses || []),
             processingStats: false,
+            statsInitialized: true,
         });
     } catch (error) {
+        if (request !== latestStatsRequest) return;
         addErrorToast({ error });
-        setState('processingStats', false);
+        setState({
+            processingStats: false,
+            statsInitialized: true,
+            unavailable: !!node,
+            missing: [],
+        });
     }
+};
+
+export const selectStatsNode = async (node: string, period: number) => {
+    if (!state.nodes.includes(node) || state.node === node) return;
+    setState({ node, statsInitialized: false, missing: [], unavailable: false });
+    await getStats(period);
 };
 
 export const getStatsConfig = async () => {
     setState('processingGetConfig', true);
     try {
-        const data = await fetchStatsConfig();
+        const [data, scope] = await Promise.all([
+            fetchStatsConfig(),
+            Promise.resolve(getClusterNodes()).catch((): undefined => undefined),
+        ]);
+        const nodes =
+            scope?.role === 'primary' ? ['all', ...(scope.nodes || []).map((n) => n.id)] : [];
         setState({
+            nodes,
+            node: nodes.includes(state.node) ? state.node : nodes[0] || '',
             interval: data.interval || DAY,
             enabled: data.enabled ?? true,
             customInterval: !STATS_INTERVALS_DAYS.includes(data.interval)
@@ -137,10 +188,12 @@ export const getStatsConfig = async () => {
             ignored: data.ignored || [],
             ignored_enabled: data.ignored_enabled ?? false,
             processingGetConfig: false,
+            configLoaded: true,
+            configInitialized: true,
         });
     } catch (error) {
         addErrorToast({ error });
-        setState('processingGetConfig', false);
+        setState({ processingGetConfig: false, configInitialized: true });
     }
 };
 
@@ -155,6 +208,19 @@ export const setStatsConfig = async (values: GetStatsConfigResponse): Promise<bo
         setState('processingSetConfig', false);
         return false;
     }
+};
+
+export const enableStatistics = async (period?: number): Promise<boolean> => {
+    const result = await setStatsConfig({
+        enabled: true,
+        interval: state.interval,
+        ignored: state.ignored,
+        ignored_enabled: state.ignored_enabled,
+    });
+    if (result) {
+        await getStats(period);
+    }
+    return result;
 };
 
 export const resetStats = async () => {

@@ -1,0 +1,174 @@
+.section {
+    width: 100%;
+    min-width: 0;
+    margin: 32px 0 12px;
+
+    @media (max-width: 1023px) {
+        padding: 0 16px;
+    }
+}
+
+.intro {
+    @media (min-width: 1024px) {
+        padding: 0 16px;
+    }
+}
+
+.header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px 16px;
+    margin-bottom: 8px;
+}
+
+.description {
+    margin: 0;
+    color: var(--default-secondary-text);
+}
+
+.actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 16px;
+    padding: 16px 0 24px;
+}
+
+.refreshButton {
+    display: inline-flex;
+    flex: none;
+    white-space: nowrap;
+    cursor: pointer;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 0;
+    border: 0;
+    background: transparent;
+    color: var(--default-main-text);
+}
+
+.nameCell {
+    display: flex;
+    width: 100%;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    min-width: 0;
+
+    @media (max-width: 767px) {
+        padding: 8px 0;
+    }
+}
+
+.groupText {
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+
+.section button:focus-visible,
+.nameCell:focus-within {
+    outline: 2px solid var(--default-focus-outline);
+    outline-offset: 2px;
+}
+
+.secondary {
+    overflow: hidden;
+    margin-top: 4px;
+    color: var(--default-secondary-text);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.errorText {
+    margin-top: 4px;
+    color: var(--default-error-link);
+}
+
+.servers {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 2px 12px;
+    min-width: 0;
+    justify-content: flex-end;
+
+    span {
+        max-width: 100%;
+        overflow-wrap: anywhere;
+        word-break: normal;
+    }
+
+    @media (min-width: 768px) {
+        justify-content: flex-start;
+    }
+}
+
+.section .rowActions {
+    @media (max-width: 767px) {
+        flex-direction: row;
+        justify-content: flex-end;
+        gap: 4px;
+
+        button {
+            width: 40px;
+            height: 40px;
+            justify-content: center;
+        }
+    }
+}
+
+.empty {
+    padding: 32px;
+    color: var(--default-secondary-text);
+    text-align: center;
+}
+
+.editorGrid {
+    display: grid;
+    gap: 32px;
+    padding: 0 16px;
+
+    @media (min-width: 1024px) {
+        grid-template-columns: minmax(0, 1fr) minmax(320px, 380px);
+        align-items: start;
+        padding: 0;
+    }
+}
+
+.editorMain {
+    min-width: 0;
+}
+
+.back {
+    margin-bottom: 16px;
+    padding: 0;
+    border: 0;
+    background: transparent;
+}
+
+.ruleEditor {
+    min-height: 460px;
+    resize: vertical;
+}
+
+.editorActions {
+    display: flex;
+    padding-top: 16px;
+}
+
+.testCard {
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+    padding: 20px;
+    border-radius: 8px;
+    background: var(--default-cards-background);
+    box-shadow: 8px 8px 24px 0 var(--main-box-shadow);
+}
+
+.testResult {
+    padding: 16px;
+    border: 1px solid var(--default-item-divider);
+    border-radius: 6px;
+    background: var(--page-background-additional);
+}
