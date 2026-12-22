@@ -5,7 +5,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -18,6 +17,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/AdguardTeam/golibs/errors"
 )
 
 const (
@@ -29,7 +30,7 @@ const (
 var (
 	tagPattern    = regexp.MustCompile(`^v([0-9]{1,6})\.([0-9]{1,6})\.([0-9]{1,6})-custom\.(preview\.)?([0-9]{1,8})$`)
 	digestPattern = regexp.MustCompile("^[0-9a-f]{64}$")
-	invalid       = errors.New("invalid release or checksum")
+	invalid       = errors.Error("invalid release or checksum")
 )
 
 func parts(v string, stable bool) []int {
@@ -65,7 +66,7 @@ type Image struct {
 }
 
 func get(ctx context.Context, url string, asset bool, transport http.RoundTripper) (io.ReadCloser, error) {
-	req, err := http.NewRequestWithContext(ctx, "GET", url, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return nil, invalid
 	}
@@ -79,10 +80,10 @@ func get(ctx context.Context, url string, asset bool, transport http.RoundTrippe
 	}}
 	resp, err := c.Do(req)
 	if err != nil {
-		return nil, errors.New("GitHub connection failed")
+		return nil, errors.Error("GitHub connection failed")
 	}
 	if resp.StatusCode != 200 {
-		resp.Body.Close()
+		_ = resp.Body.Close()
 		return nil, fmt.Errorf("GitHub HTTP %d", resp.StatusCode)
 	}
 	return resp.Body, nil
@@ -136,7 +137,7 @@ func Catalog(ctx context.Context, transport http.RoundTripper) (Release, error) 
 	if err != nil {
 		return Release{}, err
 	}
-	defer body.Close()
+	defer func() { _ = body.Close() }()
 	return decodeCatalog(body)
 }
 
@@ -144,11 +145,7 @@ func decodeCatalog(body io.Reader) (Release, error) {
 	var r struct {
 		Tag               string `json:"tag_name"`
 		Draft, Prerelease bool
-		Assets            []struct {
-			Name, Digest, State string
-			Size                int64
-			URL                 string `json:"browser_download_url"`
-		}
+		Assets            []releaseAsset
 	}
 	if json.NewDecoder(io.LimitReader(body, 1<<20)).Decode(&r) != nil || r.Draft || r.Prerelease || parts(r.Tag, true) == nil {
 		return Release{}, invalid
@@ -156,17 +153,17 @@ func decodeCatalog(body io.Reader) (Release, error) {
 	rel := Release{Tag: r.Tag, Assets: make(map[string]Image)}
 	for _, a := range r.Assets {
 		platform := strings.TrimPrefix(a.Name, "AdGuardHome-")
-		if a.Name == platform || !ValidPlatform(platform) {
+		if !a.supports(platform) {
 			continue
 		}
-		digest, ok := strings.CutPrefix(a.Digest, "sha256:")
-		if a.URL != assetURL(r.Tag, platform) || a.State != "uploaded" || a.Size <= 0 || a.Size >= maxSize || !ok || !digestPattern.MatchString(digest) {
-			return Release{}, invalid
+		im, err := a.image(r.Tag, platform)
+		if err != nil {
+			return Release{}, err
 		}
 		if _, duplicate := rel.Assets[platform]; duplicate {
 			return Release{}, invalid
 		}
-		rel.Assets[platform] = Image{Tag: r.Tag, Digest: digest, Size: a.Size}
+		rel.Assets[platform] = im
 	}
 	if len(rel.Assets) == 0 {
 		return Release{}, invalid
@@ -187,7 +184,7 @@ func (im Image) verify(dir string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	hash := sha256.New()
 	if _, err = io.Copy(hash, io.LimitReader(f, maxSize+1)); err != nil || fmt.Sprintf("%x", hash.Sum(nil)) != im.Digest {
 		return "", invalid
@@ -202,7 +199,7 @@ func atomicFile(path string, data []byte) error {
 	if err != nil {
 		return err
 	}
-	defer os.Remove(f.Name())
+	defer func(path string) { _ = os.Remove(path) }(f.Name())
 	if _, err = f.Write(data); err == nil {
 		err = f.Sync()
 	}
@@ -233,7 +230,7 @@ func Stage(ctx context.Context, work, config, current, target string) error {
 	if err != nil {
 		return err
 	}
-	defer body.Close()
+	defer func() { _ = body.Close() }()
 	return StageStream(ctx, work, config, current, im, body)
 }
 
@@ -245,18 +242,64 @@ func StageStream(ctx context.Context, work, config, current string, im Image, bo
 		return invalid
 	}
 	dir := directory(work)
-	if err := os.MkdirAll(dir, 0700); err != nil {
+	if err := prepareDirectory(dir); err != nil {
+		return err
+	}
+	if err := im.save(dir, body); err != nil {
+		return err
+	}
+	path := filepath.Join(dir, im.Tag)
+	staged := false
+	defer func() {
+		if !staged {
+			_ = os.Remove(path)
+		}
+	}()
+	if err := checkCandidate(ctx, path, target, work, config, dir); err != nil {
+		return err
+	}
+	data, err := json.Marshal(im)
+	if err != nil {
+		return err
+	}
+	if err = atomicFile(filepath.Join(dir, "pending.json"), data); err != nil {
+		return err
+	}
+	staged = true
+	return nil
+}
+
+type releaseAsset struct {
+	Name, Digest, State string
+	Size                int64
+	URL                 string `json:"browser_download_url"`
+}
+
+func (a releaseAsset) image(tag, platform string) (Image, error) {
+	digest, ok := strings.CutPrefix(a.Digest, "sha256:")
+	if a.URL != assetURL(tag, platform) || a.State != "uploaded" || a.Size <= 0 || a.Size >= maxSize || !ok || !digestPattern.MatchString(digest) {
+		return Image{}, invalid
+	}
+	return Image{Tag: tag, Digest: digest, Size: a.Size}, nil
+}
+
+func prepareDirectory(dir string) error {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
 	info, err := os.Lstat(dir)
-	if err != nil || !info.IsDir() || info.Mode().Perm()&0022 != 0 {
-		return errors.New("unsafe update directory")
+	if err != nil || !info.IsDir() || info.Mode().Perm()&0o022 != 0 {
+		return errors.Error("unsafe update directory")
 	}
+	return nil
+}
+
+func (im Image) save(dir string, body io.Reader) error {
 	f, err := os.CreateTemp(dir, ".download-*")
 	if err != nil {
 		return err
 	}
-	defer os.Remove(f.Name())
+	defer func(path string) { _ = os.Remove(path) }(f.Name())
 	err = copyVerified(f, body, im)
 	if err == nil {
 		err = f.Sync()
@@ -268,45 +311,39 @@ func StageStream(ctx context.Context, work, config, current string, im Image, bo
 	if closeErr != nil {
 		return closeErr
 	}
-	if err = os.Chmod(f.Name(), 0700); err != nil {
+	if err = os.Chmod(f.Name(), 0o700); err != nil {
 		return err
 	}
 	path := filepath.Join(dir, im.Tag)
 	if err = os.Rename(f.Name(), path); err != nil {
 		return err
 	}
-	staged := false
-	defer func() {
-		if !staged {
-			os.Remove(path)
-		}
-	}()
+	return nil
+}
+
+func checkCandidate(ctx context.Context, path, target, work, config, dir string) error {
 	out, err := exec.CommandContext(ctx, path, "--version").Output()
 	if err != nil {
 		return fmt.Errorf("starting candidate: %w", err)
 	}
 	if strings.TrimSpace(string(out)) != "AdGuard Home, version "+target {
-		return errors.New("unexpected embedded release version")
+		return errors.Error("unexpected embedded release version")
 	}
 	conf, err := os.ReadFile(config)
 	if err != nil {
 		return err
 	}
 	temp := filepath.Join(dir, "check.yaml")
-	defer os.Remove(temp)
+	defer func(path string) { _ = os.Remove(path) }(temp)
 	if err = atomicFile(temp, conf); err != nil {
 		return err
 	}
 	if err = exec.CommandContext(ctx, path, "--check-config", "-c", temp, "-w", work, "--no-check-update").Run(); err != nil {
-		return errors.New("configuration validation failed")
+		return errors.Error("configuration validation failed")
 	}
-	data, err := json.Marshal(im)
-	if err != nil {
-		return err
-	}
-	if err = atomicFile(filepath.Join(dir, "pending.json"), data); err != nil {
-		return err
-	}
-	staged = true
 	return nil
+}
+
+func (a releaseAsset) supports(platform string) bool {
+	return a.Name != platform && ValidPlatform(platform)
 }

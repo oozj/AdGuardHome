@@ -243,27 +243,23 @@ func (l *queryLog) readEntries(
 	cache clientCache,
 	totalLimit int,
 ) (entries []*logEntry, oldestNano int64, total int) {
-	for total < params.maxFileScanEntries || params.maxFileScanEntries <= 0 {
-		if ctx.Err() != nil {
-			break
-		}
+	for params.canScan(ctx, total) {
 		ent, ts, rErr := l.readNextEntry(ctx, r, params, cache)
 		if rErr == io.EOF {
 			oldestNano = 0
 
 			break
-		} else if rErr != nil {
+		}
+		if rErr != nil {
 			l.logger.ErrorContext(ctx, "reading next entry", slogutil.KeyError, rErr)
 		}
 
 		oldestNano = ts
 		total++
 
-		if ent == nil {
-			continue
+		if ent != nil {
+			entries = append(entries, ent)
 		}
-
-		entries = append(entries, ent)
 		if len(entries) == totalLimit {
 			break
 		}
@@ -404,4 +400,8 @@ func (l *queryLog) matchLine(ctx context.Context, line string, params *searchPar
 	}
 
 	return e, ts, nil
+}
+
+func (s *searchParams) canScan(ctx context.Context, total int) bool {
+	return ctx.Err() == nil && (s.maxFileScanEntries <= 0 || total < s.maxFileScanEntries)
 }

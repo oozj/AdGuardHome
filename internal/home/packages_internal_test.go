@@ -16,6 +16,7 @@ import (
 
 	"github.com/AdguardTeam/AdGuardHome/internal/cluster"
 	"github.com/AdguardTeam/AdGuardHome/internal/forkupdate"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -48,7 +49,8 @@ func TestPackagesOneReachablePeer(t *testing.T) {
 	})
 	target := packageServer(t, func(w http.ResponseWriter, r *http.Request, q cluster.Package) {
 		data, err := io.ReadAll(r.Body)
-		if err != nil || q.Action != cluster.Stage || q.Instance != "peer-id" || q.Tag != tag || !bytes.Equal(data, src[q.Platform]) || q.Digest != rel.Assets[q.Platform].Digest {
+		assert.NoError(t, err)
+		if q.Action != cluster.Stage || q.Instance != "peer-id" || q.Tag != tag || !bytes.Equal(data, src[q.Platform]) || q.Digest != rel.Assets[q.Platform].Digest {
 			t.Error("wrong package or target")
 			w.WriteHeader(400)
 			return
@@ -67,6 +69,7 @@ func TestPackagesOneReachablePeer(t *testing.T) {
 	require.Equal(t, int32(3), stages.Load())
 	_, _, err := p.get(t.Context(), s, "linux-unknown")
 	require.Error(t, err)
+	p.close()
 	files, err := os.ReadDir(s.workDir)
 	require.NoError(t, err)
 	require.Empty(t, files)

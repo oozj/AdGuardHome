@@ -42,13 +42,14 @@ type queryLog struct {
 	// be modified.
 	buffer *container.RingBuffer[*logEntry]
 
+	index       *logIndex
+	stopWorkers context.CancelFunc
+
 	// logFile is the path to the log file.
 	logFile string
 
-	index       *logIndex
-	epoch       atomic.Uint64
-	stopWorkers context.CancelFunc
-	workers     sync.WaitGroup
+	epoch   atomic.Uint64
+	workers sync.WaitGroup
 
 	// bufferLock protects buffer.
 	bufferLock sync.RWMutex

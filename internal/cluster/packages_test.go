@@ -30,7 +30,7 @@ func TestPackageAuth(t *testing.T) {
 		t.Fatal(err)
 	}
 	data, _ := io.ReadAll(b)
-	b.Close()
+	_ = b.Close()
 	if string(data) != "public package" || strings.Contains(replay.Header.Get(packageHeader), secret) {
 		t.Fatal("transfer")
 	}

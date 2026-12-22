@@ -1,10 +1,11 @@
 package home
 
 import (
-	"errors"
-	"github.com/AdguardTeam/AdGuardHome/internal/cluster"
-	"github.com/stretchr/testify/require"
 	"testing"
+
+	"github.com/AdguardTeam/AdGuardHome/internal/cluster"
+	"github.com/AdguardTeam/golibs/errors"
+	"github.com/stretchr/testify/require"
 )
 
 func TestRolloutOrder(t *testing.T) {
@@ -24,7 +25,7 @@ func TestRolloutOrder(t *testing.T) {
 		err := inOrder(nodes, tc.target, func(n cluster.Node) error {
 			seen = append(seen, n.ID)
 			if n.ID == tc.fail {
-				return errors.New("failed")
+				return errors.Error("failed")
 			}
 			return nil
 		})

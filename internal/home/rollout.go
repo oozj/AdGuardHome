@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -19,13 +18,14 @@ import (
 	"github.com/AdguardTeam/AdGuardHome/internal/configsync"
 	"github.com/AdguardTeam/AdGuardHome/internal/forkupdate"
 	"github.com/AdguardTeam/AdGuardHome/internal/version"
+	"github.com/AdguardTeam/golibs/errors"
 	"github.com/miekg/dns"
 )
 
 var (
 	instanceID                                            = rand.Text()
 	updateRestart, updateReady, installing, installFailed atomic.Bool
-	unavailable                                           = errors.New("node unavailable")
+	unavailable                                           = errors.Error("node unavailable")
 )
 
 func probeAddr(addr netip.AddrPort) string {
@@ -55,20 +55,8 @@ func checkUpdateReadiness(c *configuration) {
 		if !isRunning() {
 			continue
 		}
-		resp, err := client.Get("http://" + web + "/control/status")
-		if err != nil {
+		if !listenersReady(&client, web, server) {
 			continue
-		}
-		resp.Body.Close()
-		if resp.StatusCode >= 500 {
-			continue
-		}
-		if server != "" {
-			m := new(dns.Msg).SetQuestion("localhost.", dns.TypeA)
-			a, _, e := (&dns.Client{Timeout: time.Second}).Exchange(m, server)
-			if e != nil || a == nil || !a.Response || a.Rcode == dns.RcodeServerFailure {
-				continue
-			}
 		}
 		updateReady.Store(true)
 		forkupdate.ReportReady()
@@ -97,12 +85,7 @@ func inOrder(nodes []cluster.Node, id string, step func(cluster.Node) error) err
 		return unavailable
 	}
 	if id != "all" {
-		for _, n := range nodes {
-			if n.ID == id {
-				return step(n)
-			}
-		}
-		return unavailable
+		return stepOne(nodes, id, step)
 	}
 	for _, n := range nodes[1:] {
 		if err := step(n); err != nil {
@@ -120,7 +103,7 @@ func (s *configSyncService) handleLatest(w http.ResponseWriter, r *http.Request)
 	}
 	im, err := s.releaseCatalog(r.Context(), nodes)
 	if err != nil {
-		http.Error(w, "Release unavailable", 502)
+		http.Error(w, "Release unavailable", http.StatusBadGateway)
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
@@ -130,6 +113,7 @@ func (s *configSyncService) handleLatest(w http.ResponseWriter, r *http.Request)
 func (s *configSyncService) progressFile() string {
 	return filepath.Join(s.workDir, ".agh-rollout.json")
 }
+
 func (s *configSyncService) handleRolloutStatus(w http.ResponseWriter, _ *http.Request) {
 	s.rollout.mu.Lock()
 	defer s.rollout.mu.Unlock()
@@ -154,13 +138,7 @@ func (s *configSyncService) handleRollout(w http.ResponseWriter, r *http.Request
 		return
 	}
 	nodes, role := s.nodes()
-	s.conf.RLock()
-	// initUsers transfers the account list to the authentication service.
-	// Require a real session or Basic Auth identity, including on userless installations.
-	user, signedIn := webUserFromContext(r.Context())
-	allowed := signedIn && user != nil && len(nodes) == len(s.conf.ConfigSync.Peers)+1
-	s.conf.RUnlock()
-	if !allowed || role != configsync.RolePrimary || !forkupdate.Managed() || !updateReady.Load() || s.rolling() || installing.Load() {
+	if !s.canRollout(r, nodes, role) {
 		w.WriteHeader(409)
 		return
 	}
@@ -170,38 +148,18 @@ func (s *configSyncService) handleRollout(w http.ResponseWriter, r *http.Request
 	}
 	target, err := s.releaseCatalog(r.Context(), nodes)
 	if err != nil || target.Tag != req.Target {
-		http.Error(w, "Release unavailable or changed", 409)
+		http.Error(w, "Release unavailable or changed", http.StatusConflict)
 		return
 	}
 	if !s.syncMu.TryLock() {
-		http.Error(w, "Sync in progress", 409)
+		http.Error(w, "Sync in progress", http.StatusConflict)
 		return
 	}
 	s.rollout.mu.Lock()
 	s.rollout.progress = rolloutProgress{Target: target.Tag, State: "running", Node: req.Node}
 	s.rollout.mu.Unlock()
-	os.Remove(s.progressFile())
-	go func() {
-		defer s.syncMu.Unlock()
-		packages := &rolloutPackages{nodes: nodes, release: target, files: make(map[string]*os.File)}
-		defer packages.close()
-		err := inOrder(nodes, req.Node, func(n cluster.Node) error {
-			s.rollout.mu.Lock()
-			s.rollout.progress.Node = n.ID
-			s.rollout.mu.Unlock()
-			ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
-			defer cancel()
-			return s.updateOne(ctx, n, packages)
-		})
-		s.rollout.mu.Lock()
-		defer s.rollout.mu.Unlock()
-		if err != nil {
-			s.logger.Error("stopped release rollout", "node", s.rollout.progress.Node, "err", err)
-			s.rollout.progress.State = "failed"
-		} else if !updateRestart.Load() {
-			s.rollout.progress.State = "done"
-		}
-	}()
+	_ = os.Remove(s.progressFile())
+	go s.runRollout(req, nodes, target)
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(map[string]string{"state": "running"})
 }
@@ -216,43 +174,34 @@ func (s *configSyncService) updateOne(ctx context.Context, n cluster.Node, packa
 		return nil
 	}
 	if !forkupdate.Newer(target, res.Version) {
-		return errors.New("incompatible version")
+		return errors.Error("incompatible version")
 	}
-	var im forkupdate.Image
-	var file *os.File
-	if res.Platform != "" {
-		im, file, err = packages.get(ctx, s, res.Platform)
-		if err != nil {
-			return err
-		}
+	return s.sendUpdate(ctx, n, res, packages)
+}
+
+func (s *configSyncService) stageLocal(ctx context.Context, n cluster.Node, im forkupdate.Image, file *os.File) error {
+	target := im.Tag
+	var err error
+
+	if file == nil {
+		return unavailable
 	}
-	if n.ID == "local" {
-		if file == nil {
-			return unavailable
-		}
-		if !installing.CompareAndSwap(false, true) {
-			return unavailable
-		}
-		p := rolloutProgress{Target: target, Node: n.ID, State: "running"}
-		b, _ := json.Marshal(p)
-		if err = os.WriteFile(s.progressFile(), b, 0600); err != nil {
-			installing.Store(false)
-			return err
-		}
-		if err = s.stageShared(ctx, im, io.NewSectionReader(file, 0, im.Size)); err != nil {
-			os.Remove(s.progressFile())
-		}
+	if !installing.CompareAndSwap(false, true) {
+		return unavailable
+	}
+	p := rolloutProgress{Target: target, Node: n.ID, State: "running"}
+	b, _ := json.Marshal(p)
+	if err = os.WriteFile(s.progressFile(), b, 0o600); err != nil {
+		installing.Store(false)
 		return err
 	}
-	if res.Platform == "" {
-		// Nodes from older releases still use the direct-download protocol.
-		_, err = cluster.Install(ctx, s.httpClient, n, cluster.Request{Target: target, Instance: res.Instance})
-	} else {
-		err = s.pushPackage(ctx, n, res, im, file)
+	if err = s.stageShared(ctx, im, io.NewSectionReader(file, 0, im.Size)); err != nil {
+		_ = os.Remove(s.progressFile())
 	}
-	if err != nil {
-		return err
-	}
+	return err
+}
+
+func (s *configSyncService) waitForUpdate(ctx context.Context, n cluster.Node, res cluster.Reply, target string) error {
 	tick := time.NewTicker(2 * time.Second)
 	defer tick.Stop()
 	for {
@@ -264,11 +213,8 @@ func (s *configSyncService) updateOne(ctx context.Context, n cluster.Node, packa
 			if e != nil {
 				continue
 			}
-			if next.Failed || next.Instance != res.Instance && next.Version != target {
-				return errors.New("installation failed or rolled back")
-			}
-			if next.Version == target && next.Instance != res.Instance && next.Healthy {
-				return nil
+			if done, err := updateResult(next, res, target); done {
+				return err
 			}
 		}
 	}
@@ -303,4 +249,103 @@ func (s *configSyncService) finishStage(err error) error {
 	updateRestart.Store(true)
 	scheduleConfigSyncRestart()
 	return nil
+}
+
+func listenersReady(client *http.Client, web, server string) bool {
+	resp, err := client.Get("http://" + web + "/control/status")
+	if err != nil {
+		return false
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode >= 500 {
+		return false
+	}
+	if server == "" {
+		return true
+	}
+	m := new(dns.Msg).SetQuestion("localhost.", dns.TypeA)
+	answer, _, err := (&dns.Client{Timeout: time.Second}).Exchange(m, server)
+	return err == nil && answer != nil && answer.Response && answer.Rcode != dns.RcodeServerFailure
+}
+
+func stepOne(nodes []cluster.Node, id string, step func(cluster.Node) error) error {
+	for _, n := range nodes {
+		if n.ID == id {
+			return step(n)
+		}
+	}
+	return unavailable
+}
+
+func (s *configSyncService) canRollout(r *http.Request, nodes []cluster.Node, role configsync.Role) bool {
+	s.conf.RLock()
+	// initUsers transfers the account list to the authentication service.
+	// Require a real session or Basic Auth identity, including on userless installations.
+	user, signedIn := webUserFromContext(r.Context())
+	allowed := signedIn && user != nil && len(nodes) == len(s.conf.ConfigSync.Peers)+1
+	s.conf.RUnlock()
+	return allowed && role == configsync.RolePrimary && forkupdate.Managed() && updateReady.Load() && !s.rolling() && !installing.Load()
+}
+
+func (s *configSyncService) runRollout(req rolloutProgress, nodes []cluster.Node, target forkupdate.Release) {
+	defer s.syncMu.Unlock()
+	packages := &rolloutPackages{nodes: nodes, release: target, files: make(map[string]*os.File)}
+	defer packages.close()
+	err := inOrder(nodes, req.Node, func(n cluster.Node) error {
+		s.rollout.mu.Lock()
+		s.rollout.progress.Node = n.ID
+		s.rollout.mu.Unlock()
+		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
+		defer cancel()
+		return s.updateOne(ctx, n, packages)
+	})
+	s.rollout.mu.Lock()
+	defer s.rollout.mu.Unlock()
+	if err != nil {
+		s.logger.Error("stopped release rollout", "node", s.rollout.progress.Node, "err", err)
+		s.rollout.progress.State = "failed"
+	} else if !updateRestart.Load() {
+		s.rollout.progress.State = "done"
+	}
+}
+
+func (s *configSyncService) sendUpdate(ctx context.Context, n cluster.Node, res cluster.Reply, packages *rolloutPackages) error {
+	target := packages.release.Tag
+	var err error
+	var im forkupdate.Image
+	var file *os.File
+	if res.Platform != "" {
+		im, file, err = packages.get(ctx, s, res.Platform)
+		if err != nil {
+			return err
+		}
+	}
+
+	if n.ID == "local" {
+		return s.stageLocal(ctx, n, im, file)
+	}
+	if res.Platform == "" {
+		// Nodes from older releases still use the direct-download protocol.
+		_, err = cluster.Install(ctx, s.httpClient, n, cluster.Request{Target: target, Instance: res.Instance})
+	} else {
+		err = s.pushPackage(ctx, n, res, im, file)
+	}
+	if err != nil {
+		return err
+	}
+	return s.waitForUpdate(ctx, n, res, target)
+}
+
+func updateFailed(next cluster.Reply, previous, target string) bool {
+	return next.Failed || next.Instance != previous && next.Version != target
+}
+
+func updateResult(next, res cluster.Reply, target string) (bool, error) {
+	if updateFailed(next, res.Instance, target) {
+		return true, errors.Error("installation failed or rolled back")
+	}
+	if next.Version == target && next.Instance != res.Instance && next.Healthy {
+		return true, nil
+	}
+	return false, nil
 }

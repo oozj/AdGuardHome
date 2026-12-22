@@ -117,7 +117,7 @@ func TestIndexRecovery(t *testing.T) {
 	buildIndex(t, l)
 	l.index.close()
 	path := l.index.path(0)
-	require.NoError(t, os.WriteFile(path, []byte("invalid sqlite"), 0600))
+	require.NoError(t, os.WriteFile(path, []byte("invalid sqlite"), 0o600))
 	l.index = newLogIndex(l.logFile, l.logger)
 	_, _ = l.index.step(t.Context())
 	page, err := l.ReadPage(t.Context(), "before", nil, "", 20, 0)
@@ -138,7 +138,7 @@ func TestIndexBackground(t *testing.T) {
 	l := indexTestLog(t)
 	seedIndexLog(t, l, "initial.example", filtering.Rewritten)
 	require.NoError(t, l.Start(t.Context()))
-	defer l.Shutdown(context.Background())
+	defer func() { require.NoError(t, l.Shutdown(context.Background())) }()
 	require.Eventually(t, func() bool {
 		page, err := l.ReadPage(t.Context(), "initial", nil, "", 20, 0)
 		return err == nil && len(page) == 1 && l.index.hits.Load() > 0

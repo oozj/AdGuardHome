@@ -1,8 +1,9 @@
 package stats
 
 import (
-	"errors"
 	"time"
+
+	"github.com/AdguardTeam/golibs/errors"
 )
 
 // Hour is one UTC bucket in an authenticated statistics snapshot.
@@ -17,10 +18,10 @@ type Hour struct {
 // Snapshot keeps the time series independent of query-log retention. It
 // contains counts, not raw queries, settings or credentials.
 type Snapshot struct {
-	Hour                                             uint32
+	Domains, Blocked, Clients, Responses, UpstreamUS map[string]uint64
 	Series                                           []Hour
 	ProcessingUS                                     float64
-	Domains, Blocked, Clients, Responses, UpstreamUS map[string]uint64
+	Hour                                             uint32
 }
 
 // Valid rejects mismatched time frames instead of shifting a server's series.
@@ -32,18 +33,18 @@ func (s *Snapshot) Valid(hours int, end uint32) bool {
 func ReadSnapshot(source Interface, hours int) (*Snapshot, error) {
 	s, ok := source.(*StatsCtx)
 	if !ok || s == nil || hours < 1 || hours > 24*365 {
-		return nil, errors.New("invalid statistics interval")
+		return nil, errors.Error("invalid statistics interval")
 	}
 	s.confMu.RLock()
 	allowed := s.enabled && time.Duration(hours)*time.Hour <= s.limit
 	view := &StatsCtx{ignored: s.ignored, shouldCountClient: s.shouldCountClient}
 	s.confMu.RUnlock()
 	if !allowed {
-		return nil, errors.New("statistics unavailable for interval")
+		return nil, errors.Error("statistics unavailable for interval")
 	}
 	units, id := s.loadUnits(uint32(hours))
 	if len(units) != hours {
-		return nil, errors.New("statistics unavailable")
+		return nil, errors.Error("statistics unavailable")
 	}
 	return view.snapshot(units, id), nil
 }
@@ -55,16 +56,8 @@ func (s *StatsCtx) snapshot(units []*unitDB, id uint32) *Snapshot {
 		snap.Series[i] = Hour{Total: u.NTotal, Blocked: u.NResult[RFiltered], Safe: u.NResult[RSafeBrowsing], Search: u.NResult[RSafeSearch], Parental: u.NResult[RParental]}
 		// Stored hourly averages are integral microseconds.
 		snap.ProcessingUS += float64(u.TimeAvg) * float64(u.NTotal)
-		for _, p := range u.Domains {
-			if !s.ignored.Has(p.Name) {
-				snap.Domains[p.Name] += p.Count
-			}
-		}
-		for _, p := range u.BlockedDomains {
-			if !s.ignored.Has(p.Name) {
-				snap.Blocked[p.Name] += p.Count
-			}
-		}
+		s.addDomainCounts(snap.Domains, u.Domains)
+		s.addDomainCounts(snap.Blocked, u.BlockedDomains)
 		for _, p := range clients(u) {
 			snap.Clients[p.Name] += p.Count
 		}
@@ -130,13 +123,25 @@ func Aggregate(snapshots []*Snapshot) *StatsResp {
 	resp.TopBlocked = convertTopSlice(convertMapToSlice(blocked, maxDomains))
 	resp.TopClients = convertTopSlice(convertMapToSlice(clients, maxClients))
 	resp.TopUpstreamsResponses = convertTopSlice(convertMapToSlice(responses, maxUpstreams))
+	resp.TopUpstreamsAvgTime = mergedAverages(responses, upstream)
+	(&StatsCtx{}).fillCollectedStats(resp, units, first.Hour)
+	return resp
+}
+
+func (s *StatsCtx) addDomainCounts(dst topAddrs, pairs []countPair) {
+	for _, p := range pairs {
+		if !s.ignored.Has(p.Name) {
+			dst[p.Name] += p.Count
+		}
+	}
+}
+
+func mergedAverages(responses, upstream topAddrs) []topAddrsFloat {
 	averages := topAddrsFloat{}
 	for k, n := range responses {
 		if n > 0 && upstream[k] > 0 {
 			averages[k] = microsecondsToSeconds(float64(upstream[k]) / float64(n))
 		}
 	}
-	resp.TopUpstreamsAvgTime = prepareTopUpstreamsAvgTime(averages)
-	(&StatsCtx{}).fillCollectedStats(resp, units, first.Hour)
-	return resp
+	return prepareTopUpstreamsAvgTime(averages)
 }

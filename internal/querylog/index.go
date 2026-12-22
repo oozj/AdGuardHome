@@ -6,7 +6,6 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -16,6 +15,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/AdguardTeam/golibs/errors"
 )
 
 // Each retained JSON file has an independent disposable database. Offsets
@@ -27,27 +28,30 @@ const (
 	maxClients   = 8192
 )
 
-var errUnindexable = errors.New("log generation not indexable")
-var errSpace = errors.New("insufficient space for log index")
-var errSource = errors.New("query log changed")
+var (
+	errUnindexable = errors.Error("log generation not indexable")
+	errSpace       = errors.Error("insufficient space for log index")
+	errSource      = errors.Error("query log changed")
+)
 
 type logIndex struct {
-	mu       sync.RWMutex
-	log, dir string
 	logger   *slog.Logger
 	slots    [2]*indexFile
+	wake     chan struct{}
+	free     func(string) (uint64, error)
 	skipped  [2]os.FileInfo
 	retry    [2]time.Time
-	wake     chan struct{}
+	log, dir string
+	mu       sync.RWMutex
 	hits     atomic.Uint64
-	free     func(string) (uint64, error)
 }
+
 type indexFile struct {
 	db      *sql.DB
 	source  os.FileInfo
-	end     int64
 	hosts   map[string]int64
 	clients map[clientCacheKey]int64
+	end     int64
 	invalid atomic.Bool
 }
 
@@ -58,24 +62,28 @@ func newLogIndex(log string, logger *slog.Logger) *logIndex {
 func (x *logIndex) path(i int) string {
 	return filepath.Join(x.dir, [2]string{"current.sqlite", "previous.sqlite"}[i])
 }
+
 func (x *logIndex) source(i int) string {
 	if i == 1 {
 		return x.log + ".1"
 	}
 	return x.log
 }
+
 func (x *logIndex) notify() {
 	select {
 	case x.wake <- struct{}{}:
 	default:
 	}
 }
+
 func (x *logIndex) detach(i int) {
 	if s := x.slots[i]; s != nil {
 		_ = s.db.Close()
 		x.slots[i] = nil
 	}
 }
+
 func (x *logIndex) close() {
 	x.mu.Lock()
 	defer x.mu.Unlock()
@@ -86,7 +94,7 @@ func (x *logIndex) close() {
 
 func (x *logIndex) privateDir() bool {
 	fi, err := os.Lstat(x.dir)
-	return err == nil && fi.IsDir() && fi.Mode().Perm()&0077 == 0
+	return err == nil && fi.IsDir() && fi.Mode().Perm()&0o077 == 0
 }
 
 // reset removes only files owned by the index, including SQLite side files.
@@ -155,36 +163,21 @@ func (x *logIndex) run(ctx context.Context) {
 func (x *logIndex) step(ctx context.Context) (more bool, err error) {
 	x.mu.Lock()
 	defer x.mu.Unlock()
-	space, e := x.free(filepath.Dir(x.log))
+	space, e := x.availableSpace()
 	if e != nil {
 		return false, e
-	}
-	if space < reserveBytes {
-		for i := range x.slots {
-			x.reset(i)
-		}
-		return false, errSpace
 	}
 	for i := range x.slots {
 		if time.Now().Before(x.retry[i]) {
 			continue
 		}
-		pending, e := x.advance(ctx, i, space)
-		if e != nil {
+		pending, advanceErr := x.advance(ctx, i, space)
+		if advanceErr != nil {
 			if ctx.Err() != nil {
 				return false, ctx.Err()
 			}
-			if errors.Is(e, errUnindexable) {
-				info := x.slots[i].source
-				x.reset(i)
-				x.skipped[i] = info
-			} else {
-				if !errors.Is(e, errSpace) {
-					x.reset(i)
-				}
-				x.retry[i] = time.Now().Add(time.Minute)
-			}
-			err = e
+			x.deferGeneration(i, advanceErr)
+			err = advanceErr
 		}
 		more = more || pending
 	}
@@ -200,7 +193,7 @@ func (x *logIndex) advance(ctx context.Context, i int, space uint64) (bool, erro
 	if err != nil {
 		return false, err
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	info, err := f.Stat()
 	if err != nil {
 		return false, err
@@ -208,34 +201,12 @@ func (x *logIndex) advance(ctx context.Context, i int, space uint64) (bool, erro
 	if !info.Mode().IsRegular() {
 		return false, errSource
 	}
-	if prev := x.skipped[i]; prev != nil {
-		if os.SameFile(prev, info) && info.Size() >= prev.Size() {
-			return false, nil
-		}
-		x.reset(i)
-	}
-	s := x.slots[i]
-	if s != nil && (s.invalid.Load() || !s.same(info)) {
-		x.reset(i)
-		s = nil
-	}
-	if info.Size() == 0 {
-		x.reset(i)
+	if !x.shouldIndex(i, info) {
 		return false, nil
 	}
-	if s == nil {
-		if _, e := os.Stat(x.path(i)); os.IsNotExist(e) && space < reserveBytes+uint64(info.Size()/4)+(4<<20) {
-			return false, errSpace
-		}
-		s, err = x.open(ctx, i, f, info)
-		if err != nil && ctx.Err() == nil && x.privateDir() {
-			x.reset(i)
-			s, err = x.open(ctx, i, f, info)
-		}
-		if err != nil {
-			return false, err
-		}
-		x.slots[i] = s
+	s, err := x.generation(ctx, i, space, f, info)
+	if err != nil {
+		return false, err
 	}
 	if info.Size() == s.end {
 		return false, nil
@@ -280,31 +251,9 @@ CREATE INDEX IF NOT EXISTS by_reason ON queries(reason);
 CREATE INDEX IF NOT EXISTS by_time ON queries(ts);`
 
 func (x *logIndex) open(ctx context.Context, i int, f *os.File, info os.FileInfo) (idx *indexFile, err error) {
-	if e := os.Mkdir(x.dir, 0700); e != nil && !os.IsExist(e) {
-		return nil, e
-	}
-	if !x.privateDir() {
-		return nil, errors.New("unsafe query log index directory")
-	}
-	path := x.path(i)
-	if st, e := os.Lstat(path); e == nil && (!st.Mode().IsRegular() || st.Mode().Perm()&0077 != 0) {
-		return nil, errors.New("unsafe index path")
-	}
-	fd, e := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0600)
-	if e != nil {
-		return nil, e
-	}
-	if e = fd.Close(); e != nil {
-		return nil, e
-	}
-	path, e = filepath.Abs(path)
-	if e != nil {
-		return nil, e
-	}
-	u := url.URL{Scheme: "file", Path: path}
-	db, e := sql.Open("sqlite", u.String())
-	if e != nil {
-		return nil, e
+	db, err := x.openDatabase(i)
+	if err != nil {
+		return nil, err
 	}
 	db.SetMaxOpenConns(1)
 	defer func() {
@@ -316,29 +265,8 @@ func (x *logIndex) open(ctx context.Context, i int, f *os.File, info os.FileInfo
 		return nil, err
 	}
 	s := &indexFile{db: db, source: info, hosts: make(map[string]int64), clients: make(map[clientCacheKey]int64)}
-	var sig []byte
-	var stamp int64
-	err = db.QueryRowContext(ctx, "SELECT pos,stamp,sig FROM meta WHERE k=1").Scan(&s.end, &stamp, &sig)
-	if errors.Is(err, sql.ErrNoRows) {
-		var count int
-		if e = db.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM queries)").Scan(&count); e != nil || count != 0 {
-			return nil, errSource
-		}
-		return s, nil
-	}
-	if err != nil {
+	if err = s.verifyPrefix(ctx, f, info); err != nil {
 		return nil, err
-	}
-	if s.end <= 0 || s.end > info.Size() || s.end == info.Size() && stamp != info.ModTime().UnixNano() {
-		return nil, errSource
-	}
-	got, e := fingerprint(f, s.end)
-	if e != nil || string(got) != string(sig) {
-		return nil, errSource
-	}
-	var check string
-	if err = db.QueryRowContext(ctx, "PRAGMA quick_check(1)").Scan(&check); err != nil || check != "ok" {
-		return nil, errors.New("invalid log index")
 	}
 	if err = s.loadDictionaries(ctx); err != nil {
 		return nil, err
@@ -355,7 +283,7 @@ func (s *indexFile) loadDictionaries(ctx context.Context) error {
 		var id int64
 		var name string
 		if err = rows.Scan(&id, &name); err != nil {
-			rows.Close()
+			_ = rows.Close()
 			return err
 		}
 		s.hosts[name] = id
@@ -367,7 +295,7 @@ func (s *indexFile) loadDictionaries(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	for rows.Next() {
 		var id int64
 		var k clientCacheKey
@@ -384,60 +312,17 @@ func (s *indexFile) append(ctx context.Context, f *os.File, info os.FileInfo) er
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 	ins, err := tx.PrepareContext(ctx, "INSERT INTO queries VALUES(?,?,?,?,?,?)")
 	if err != nil {
 		return err
 	}
-	defer ins.Close()
+	defer func() { _ = ins.Close() }()
 	r := bufio.NewReaderSize(io.NewSectionReader(f, s.end, info.Size()-s.end), maxEntrySize+1)
 	pos := s.end
-	for range indexBatch {
-		line, e := r.ReadSlice('\n')
-		if e == io.EOF && len(line) == 0 {
-			break
-		}
-		if e == io.EOF {
-			return fmt.Errorf("partial final record at %d: %w", pos, e)
-		}
-		if e != nil {
-			return fmt.Errorf("%w: incomplete record at offset %d: %w", errUnindexable, pos, e)
-		}
-		var row struct {
-			T           time.Time
-			QH, IP, CID string
-			Result      struct{ Reason int }
-		}
-		if json.Unmarshal(line, &row) != nil || row.T.IsZero() {
-			return fmt.Errorf("%w: invalid record at offset %d", errUnindexable, pos)
-		}
-		h, ok := s.hosts[row.QH]
-		if !ok {
-			if len(s.hosts) >= maxHosts {
-				return errUnindexable
-			}
-			h, err = dictID(ctx, tx, "hosts", row.QH)
-			if err != nil {
-				return err
-			}
-			s.hosts[row.QH] = h
-		}
-		key := clientCacheKey{clientID: row.CID, ip: row.IP}
-		c, ok := s.clients[key]
-		if !ok {
-			if len(s.clients) >= maxClients {
-				return errUnindexable
-			}
-			c, err = dictID(ctx, tx, "clients", row.CID, row.IP)
-			if err != nil {
-				return err
-			}
-			s.clients[key] = c
-		}
-		if _, err = ins.ExecContext(ctx, pos, len(line)-1, row.T.UnixNano(), h, c, row.Result.Reason); err != nil {
-			return err
-		}
-		pos += int64(len(line))
+	pos, err = s.appendBatch(ctx, r, tx, ins, pos)
+	if err != nil {
+		return err
 	}
 	sig, err := fingerprint(f, pos)
 	if err != nil {
@@ -464,4 +349,184 @@ func dictID(ctx context.Context, tx *sql.Tx, table string, values ...any) (id in
 	}
 	err = tx.QueryRowContext(ctx, sqlFind, values...).Scan(&id)
 	return id, err
+}
+
+func (x *logIndex) deferGeneration(i int, err error) {
+	if errors.Is(err, errUnindexable) {
+		info := x.slots[i].source
+		x.reset(i)
+		x.skipped[i] = info
+		return
+	}
+	if !errors.Is(err, errSpace) {
+		x.reset(i)
+	}
+	x.retry[i] = time.Now().Add(time.Minute)
+}
+
+func (x *logIndex) shouldIndex(i int, info os.FileInfo) bool {
+	if info.Size() == 0 {
+		x.reset(i)
+		return false
+	}
+	if prev := x.skipped[i]; prev != nil {
+		if os.SameFile(prev, info) && info.Size() >= prev.Size() {
+			return false
+		}
+		x.reset(i)
+	}
+	if s := x.slots[i]; s != nil && (s.invalid.Load() || !s.same(info)) {
+		x.reset(i)
+	}
+	return true
+}
+
+func (x *logIndex) generation(ctx context.Context, i int, space uint64, f *os.File, info os.FileInfo) (*indexFile, error) {
+	if s := x.slots[i]; s != nil {
+		return s, nil
+	}
+	if _, e := os.Stat(x.path(i)); os.IsNotExist(e) && space < reserveBytes+uint64(info.Size()/4)+(4<<20) {
+		return nil, errSpace
+	}
+	s, err := x.open(ctx, i, f, info)
+	if err != nil && ctx.Err() == nil && x.privateDir() {
+		x.reset(i)
+		s, err = x.open(ctx, i, f, info)
+	}
+	if err == nil {
+		x.slots[i] = s
+	}
+	return s, err
+}
+
+func (x *logIndex) openDatabase(i int) (*sql.DB, error) {
+	if e := os.Mkdir(x.dir, 0o700); e != nil && !os.IsExist(e) {
+		return nil, e
+	}
+	if !x.privateDir() {
+		return nil, errors.Error("unsafe query log index directory")
+	}
+	path := x.path(i)
+	if st, e := os.Lstat(path); e == nil && (!st.Mode().IsRegular() || st.Mode().Perm()&0o077 != 0) {
+		return nil, errors.Error("unsafe index path")
+	}
+	fd, e := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
+	if e != nil {
+		return nil, e
+	}
+	if e = fd.Close(); e != nil {
+		return nil, e
+	}
+	path, e = filepath.Abs(path)
+	if e != nil {
+		return nil, e
+	}
+	u := url.URL{Scheme: "file", Path: path}
+	return sql.Open("sqlite", u.String())
+}
+
+func (s *indexFile) verifyPrefix(ctx context.Context, f *os.File, info os.FileInfo) error {
+	db := s.db
+	var sig []byte
+	var stamp int64
+	err := db.QueryRowContext(ctx, "SELECT pos,stamp,sig FROM meta WHERE k=1").Scan(&s.end, &stamp, &sig)
+	if errors.Is(err, sql.ErrNoRows) {
+		var count int
+		if e := db.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM queries)").Scan(&count); e != nil || count != 0 {
+			return errSource
+		}
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+
+	return s.checkPrefix(ctx, f, info, stamp, sig)
+}
+
+func (s *indexFile) checkPrefix(ctx context.Context, f *os.File, info os.FileInfo, stamp int64, sig []byte) error {
+	if s.end <= 0 || s.end > info.Size() || s.end == info.Size() && stamp != info.ModTime().UnixNano() {
+		return errSource
+	}
+	got, e := fingerprint(f, s.end)
+	if e != nil || string(got) != string(sig) {
+		return errSource
+	}
+	var check string
+	if err := s.db.QueryRowContext(ctx, "PRAGMA quick_check(1)").Scan(&check); err != nil || check != "ok" {
+		return errors.Error("invalid log index")
+	}
+	return nil
+}
+
+func (s *indexFile) appendBatch(ctx context.Context, r *bufio.Reader, tx *sql.Tx, ins *sql.Stmt, pos int64) (int64, error) {
+	for range indexBatch {
+		line, e := r.ReadSlice('\n')
+		if e == io.EOF && len(line) == 0 {
+			break
+		}
+		if e == io.EOF {
+			return 0, fmt.Errorf("partial final record at %d: %w", pos, e)
+		}
+		if e != nil {
+			return 0, fmt.Errorf("%w: incomplete record at offset %d: %w", errUnindexable, pos, e)
+		}
+
+		if err := s.insertRecord(ctx, tx, ins, pos, line); err != nil {
+			return 0, err
+		}
+		pos += int64(len(line))
+	}
+	return pos, nil
+}
+
+func (s *indexFile) insertRecord(ctx context.Context, tx *sql.Tx, ins *sql.Stmt, pos int64, line []byte) error {
+	var row struct {
+		T           time.Time
+		QH, IP, CID string
+		Result      struct{ Reason int }
+	}
+	if json.Unmarshal(line, &row) != nil || row.T.IsZero() {
+		return fmt.Errorf("%w: invalid record at offset %d", errUnindexable, pos)
+	}
+
+	h, err := cachedID(s.hosts, row.QH, maxHosts, func() (int64, error) { return dictID(ctx, tx, "hosts", row.QH) })
+	if err != nil {
+		return err
+	}
+	key := clientCacheKey{clientID: row.CID, ip: row.IP}
+	c, err := cachedID(s.clients, key, maxClients, func() (int64, error) { return dictID(ctx, tx, "clients", row.CID, row.IP) })
+	if err != nil {
+		return err
+	}
+	_, err = ins.ExecContext(ctx, pos, len(line)-1, row.T.UnixNano(), h, c, row.Result.Reason)
+	return err
+}
+
+func cachedID[K comparable](cache map[K]int64, key K, limit int, lookup func() (int64, error)) (int64, error) {
+	if id, ok := cache[key]; ok {
+		return id, nil
+	}
+	if len(cache) >= limit {
+		return 0, errUnindexable
+	}
+	id, err := lookup()
+	if err == nil {
+		cache[key] = id
+	}
+	return id, err
+}
+
+func (x *logIndex) availableSpace() (uint64, error) {
+	space, e := x.free(filepath.Dir(x.log))
+	if e != nil {
+		return 0, e
+	}
+	if space < reserveBytes {
+		for i := range x.slots {
+			x.reset(i)
+		}
+		return 0, errSpace
+	}
+	return space, nil
 }

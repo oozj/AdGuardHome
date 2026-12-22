@@ -64,7 +64,7 @@ func (s *configSyncService) nodes() ([]cluster.Node, configsync.Role) {
 	if cfg.Role == configsync.RolePrimary {
 		for _, peer := range cfg.Peers {
 			u, err := url.Parse(peer.Endpoint)
-			if err != nil || u.Host == "" || u.User != nil || u.Path != configsync.ReceivePath || (u.Scheme != "http" && u.Scheme != "https") {
+			if err != nil || !validEndpoint(u) {
 				continue
 			}
 			id := u.Scheme + "://" + u.Host
@@ -135,4 +135,8 @@ func (s *configSyncService) handleMergedLogs(w http.ResponseWriter, r *http.Requ
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
 	_ = json.NewEncoder(w).Encode(page)
+}
+
+func validEndpoint(u *url.URL) bool {
+	return u.Host != "" && u.User == nil && u.Path == configsync.ReceivePath && (u.Scheme == "http" || u.Scheme == "https")
 }

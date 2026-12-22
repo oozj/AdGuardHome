@@ -2,7 +2,6 @@ package home
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -12,6 +11,7 @@ import (
 	"github.com/AdguardTeam/AdGuardHome/internal/cluster"
 	"github.com/AdguardTeam/AdGuardHome/internal/forkupdate"
 	"github.com/AdguardTeam/AdGuardHome/internal/version"
+	"github.com/AdguardTeam/golibs/errors"
 )
 
 // releaseCatalog uses the primary's own TLS verification even when a peer
@@ -25,24 +25,7 @@ func (s *configSyncService) releaseCatalog(ctx context.Context, nodes []cluster.
 	}
 	ready := make(chan result, len(nodes))
 	for i, n := range nodes {
-		go func() {
-			var tr *http.Transport
-			if i > 0 {
-				select {
-				case <-ctx.Done():
-					return
-				case <-time.After(2 * time.Second):
-				}
-				tr = cluster.IndexTransport(ctx, s.httpClient, n)
-				defer tr.CloseIdleConnections()
-			}
-			var transport http.RoundTripper
-			if tr != nil {
-				transport = tr
-			}
-			rel, err := forkupdate.Catalog(ctx, transport)
-			ready <- result{rel, err}
-		}()
+		go func() { rel, err := s.catalogVia(ctx, n, i == 0); ready <- result{rel, err} }()
 	}
 	for range nodes {
 		select {
@@ -54,7 +37,7 @@ func (s *configSyncService) releaseCatalog(ctx context.Context, nodes []cluster.
 			}
 		}
 	}
-	return forkupdate.Release{}, errors.New("could not verify release metadata over any route")
+	return forkupdate.Release{}, errors.Error("could not verify release metadata over any route")
 }
 
 // rolloutPackages belongs to one serial rollout. A verified file survives
@@ -66,20 +49,16 @@ type rolloutPackages struct {
 }
 
 func (p *rolloutPackages) close() {
-	for _, f := range p.files {
+	for platform, f := range p.files {
 		_ = f.Close()
+		delete(p.files, platform)
 	}
 }
 
 func openPackage(ctx context.Context, q cluster.Package) (io.ReadCloser, error) {
 	if q.Platform == forkupdate.Platform() && q.Tag == version.Version() {
-		path, err := os.Executable()
-		if err == nil {
-			if info, e := os.Stat(path); e == nil && info.Size() == q.Size {
-				if file, e := os.Open(path); e == nil {
-					return file, nil
-				}
-			}
+		if file, err := runningPackage(q.Size); err == nil {
+			return file, nil
 		}
 	}
 	return forkupdate.OpenAsset(ctx, q.Tag, q.Platform)
@@ -88,7 +67,7 @@ func openPackage(ctx context.Context, q cluster.Package) (io.ReadCloser, error) 
 func (p *rolloutPackages) get(ctx context.Context, s *configSyncService, platform string) (forkupdate.Image, *os.File, error) {
 	im, ok := p.release.Assets[platform]
 	if !ok || im.Tag != p.release.Tag || !forkupdate.ValidPlatform(platform) {
-		return im, nil, errors.New("missing platform asset")
+		return im, nil, errors.Error("missing platform asset")
 	}
 	if file := p.files[platform]; file != nil {
 		return im, file, nil
@@ -141,36 +120,70 @@ func (s *configSyncService) servePackage(w http.ResponseWriter, r *http.Request,
 	defer cancel()
 	switch q.Action {
 	case cluster.Fetch:
-		if r.ContentLength != 0 {
-			w.WriteHeader(400)
-			return
-		}
-		body, err := openPackage(ctx, q)
-		if err != nil {
-			s.logger.WarnContext(ctx, "release source unavailable", "error", err)
-			w.WriteHeader(502)
-			return
-		}
-		defer body.Close()
-		// The public bytes are never executed here. The primary checks them
-		// against its own authenticated release information before distribution.
-		_, _ = io.Copy(w, io.LimitReader(body, q.Size+1))
+		s.serveFetch(ctx, w, r, q)
 	case cluster.Stage:
-		if r.ContentLength != q.Size || q.Instance != instanceID || q.Platform != forkupdate.Platform() ||
-			!forkupdate.Managed() || !updateReady.Load() || !forkupdate.Newer(q.Tag, version.Version()) || !installing.CompareAndSwap(false, true) {
-			w.WriteHeader(http.StatusConflict)
-			return
-		}
-		installFailed.Store(false)
-		_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(3 * time.Minute))
-		im := forkupdate.Image{Tag: q.Tag, Digest: q.Digest, Size: q.Size}
-		if err := s.stageShared(ctx, im, r.Body); err != nil {
-			s.logger.ErrorContext(ctx, "shared package rejected", "err", err)
-			w.WriteHeader(http.StatusUnprocessableEntity)
-			return
-		}
-		w.WriteHeader(http.StatusOK)
+		s.serveStage(ctx, w, r, q)
 	default:
 		w.WriteHeader(http.StatusBadRequest)
 	}
+}
+
+func (s *configSyncService) catalogVia(ctx context.Context, n cluster.Node, local bool) (forkupdate.Release, error) {
+	if local {
+		return forkupdate.Catalog(ctx, nil)
+	}
+	select {
+	case <-ctx.Done():
+		return forkupdate.Release{}, ctx.Err()
+	case <-time.After(2 * time.Second):
+	}
+	tr := cluster.IndexTransport(ctx, s.httpClient, n)
+	defer tr.CloseIdleConnections()
+	return forkupdate.Catalog(ctx, tr)
+}
+
+func runningPackage(size int64) (*os.File, error) {
+	path, err := os.Executable()
+	if err != nil {
+		return nil, err
+	}
+	info, err := os.Stat(path)
+	if err != nil || info.Size() != size {
+		return nil, unavailable
+	}
+	return os.Open(path)
+}
+
+func (s *configSyncService) serveFetch(ctx context.Context, w http.ResponseWriter, r *http.Request, q cluster.Package) {
+	if r.ContentLength != 0 {
+		w.WriteHeader(400)
+		return
+	}
+	body, err := openPackage(ctx, q)
+	if err != nil {
+		s.logger.WarnContext(ctx, "release source unavailable", "error", err)
+		w.WriteHeader(502)
+		return
+	}
+	defer func() { _ = body.Close() }()
+	// The public bytes are never executed here. The primary checks them
+	// against its own authenticated release information before distribution.
+	_, _ = io.Copy(w, io.LimitReader(body, q.Size+1))
+}
+
+func (s *configSyncService) serveStage(ctx context.Context, w http.ResponseWriter, r *http.Request, q cluster.Package) {
+	if r.ContentLength != q.Size || q.Instance != instanceID || q.Platform != forkupdate.Platform() ||
+		!forkupdate.Managed() || !updateReady.Load() || !forkupdate.Newer(q.Tag, version.Version()) || !installing.CompareAndSwap(false, true) {
+		w.WriteHeader(http.StatusConflict)
+		return
+	}
+	installFailed.Store(false)
+	_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(3 * time.Minute))
+	im := forkupdate.Image{Tag: q.Tag, Digest: q.Digest, Size: q.Size}
+	if err := s.stageShared(ctx, im, r.Body); err != nil {
+		s.logger.ErrorContext(ctx, "shared package rejected", "err", err)
+		w.WriteHeader(http.StatusUnprocessableEntity)
+		return
+	}
+	w.WriteHeader(http.StatusOK)
 }

@@ -7,18 +7,21 @@ import (
 	"crypto/cipher"
 	"crypto/sha256"
 	"encoding/json"
-	"errors"
 	"io"
 	"net/http"
 	"sync"
 	"time"
+
+	"github.com/AdguardTeam/golibs/errors"
 )
 
-const ReadPath = "/control/config_sync/read"
-const UpdatePath = "/control/config_sync/install"
-const maxResponse = 8 << 20
+const (
+	ReadPath    = "/control/config_sync/read"
+	UpdatePath  = "/control/config_sync/install"
+	maxResponse = 8 << 20
+)
 
-var denied = errors.New("paired node unavailable")
+var denied = errors.Error("paired node unavailable")
 
 func channel(token string) (cipher.AEAD, error) {
 	if len(token) < 32 {
@@ -67,7 +70,7 @@ func exchange(ctx context.Context, client *http.Client, n Node, q Request, path 
 	if err != nil {
 		return res, denied
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		return res, denied
 	}
@@ -95,8 +98,7 @@ func InstallReceiver(token func() string, local func(context.Context, Request) (
 }
 
 func receiver(token func() string, local func(context.Context, Request) (Reply, error), path string) http.Handler {
-	var mu sync.Mutex
-	recent := map[[32]byte]time.Time{}
+	recent := replayCache{limit: 8192, entries: make(map[[32]byte]time.Time)}
 	const window = 30 * time.Minute
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		a, err := channel(token())
@@ -116,23 +118,10 @@ func receiver(token func() string, local func(context.Context, Request) (Reply, 
 			return
 		}
 		digest := sha256.Sum256(data)
-		mu.Lock()
-		if len(recent) >= 8192 {
-			now := time.Now()
-			for id, expires := range recent {
-				if expires.Before(now) {
-					delete(recent, id)
-				}
-			}
-		}
-		_, seen := recent[digest]
-		if seen || len(recent) >= 8192 {
-			mu.Unlock()
+		if !recent.accept(digest, msg.Sent.Add(window)) {
 			w.WriteHeader(429)
 			return
 		}
-		recent[digest] = msg.Sent.Add(window)
-		mu.Unlock()
 		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 		defer cancel()
 		reply, err := local(ctx, msg.Request)
@@ -140,14 +129,42 @@ func receiver(token func() string, local func(context.Context, Request) (Reply, 
 			w.WriteHeader(400)
 			return
 		}
-		reply.Now = time.Now()
-		plain, err := json.Marshal(reply)
-		if err != nil || len(plain)+a.Overhead() > maxResponse {
-			w.WriteHeader(500)
-			return
-		}
-		w.Header().Set("Cache-Control", "no-store")
-		w.Header().Set("Content-Type", "application/octet-stream")
-		_, _ = w.Write(a.Seal(nil, nil, plain, digest[:]))
+		writeReply(w, a, digest, reply)
 	})
+}
+
+type replayCache struct {
+	mu      sync.Mutex
+	entries map[[32]byte]time.Time
+	limit   int
+}
+
+func (c *replayCache) accept(key [32]byte, expiry time.Time) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	now := time.Now()
+	if len(c.entries) >= c.limit {
+		for id, expires := range c.entries {
+			if expires.Before(now) {
+				delete(c.entries, id)
+			}
+		}
+	}
+	if expires, seen := c.entries[key]; (seen && !expires.Before(now)) || len(c.entries) >= c.limit {
+		return false
+	}
+	c.entries[key] = expiry
+	return true
+}
+
+func writeReply(w http.ResponseWriter, a cipher.AEAD, digest [32]byte, reply Reply) {
+	reply.Now = time.Now()
+	plain, err := json.Marshal(reply)
+	if err != nil || len(plain)+a.Overhead() > maxResponse {
+		w.WriteHeader(500)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Content-Type", "application/octet-stream")
+	_, _ = w.Write(a.Seal(nil, nil, plain, digest[:]))
 }

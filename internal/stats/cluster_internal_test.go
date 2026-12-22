@@ -8,12 +8,16 @@ import (
 )
 
 func TestAggregateStats(t *testing.T) {
-	a := &Snapshot{Hour: 300, Series: []Hour{{Total: 90, Blocked: 9}, {Total: 10, Safe: 1}}, ProcessingUS: 100000,
+	a := &Snapshot{
+		Hour: 300, Series: []Hour{{Total: 90, Blocked: 9}, {Total: 10, Safe: 1}}, ProcessingUS: 100000,
 		Domains: map[string]uint64{"same.test": 20, "only-a.test": 30}, Clients: map[string]uint64{"shared": 8},
-		Responses: map[string]uint64{"server": 100}, UpstreamUS: map[string]uint64{"server": 200000}}
-	b := &Snapshot{Hour: 300, Series: []Hour{{Total: 10, Blocked: 1}, {Total: 90, Parental: 3}, {Total: 200, Search: 7}}, ProcessingUS: 1500000,
+		Responses: map[string]uint64{"server": 100}, UpstreamUS: map[string]uint64{"server": 200000},
+	}
+	b := &Snapshot{
+		Hour: 300, Series: []Hour{{Total: 10, Blocked: 1}, {Total: 90, Parental: 3}, {Total: 200, Search: 7}}, ProcessingUS: 1500000,
 		Domains: map[string]uint64{"same.test": 15}, Clients: map[string]uint64{"shared": 9},
-		Responses: map[string]uint64{"server": 300}, UpstreamUS: map[string]uint64{"server": 3000000}}
+		Responses: map[string]uint64{"server": 300}, UpstreamUS: map[string]uint64{"server": 3000000},
+	}
 	require.False(t, b.Valid(2, 300))
 	b.Series = []Hour{{Total: 100, Blocked: 1, Parental: 3}, {Total: 200, Search: 7}}
 	require.True(t, b.Valid(2, 300))

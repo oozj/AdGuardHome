@@ -762,12 +762,12 @@ func validateTLSCipherIDs(cipherIDs []string) (err error) {
 // defaultConfigModifier is a default [agh.ConfigModifier] implementation.
 type defaultConfigModifier struct {
 	configSync *configSyncService
-	auth     *auth
-	config   *configuration
-	logger   *slog.Logger
-	tlsMgr   aghtls.Manager
-	workDir  string
-	confPath string
+	auth       *auth
+	config     *configuration
+	logger     *slog.Logger
+	tlsMgr     aghtls.Manager
+	workDir    string
+	confPath   string
 }
 
 // newDefaultConfigModifier returns the new properly initialized

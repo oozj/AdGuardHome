@@ -5,13 +5,13 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
-	"sync"
 	"time"
+
+	"github.com/AdguardTeam/golibs/errors"
 )
 
 const (
@@ -62,51 +62,27 @@ func Transfer(ctx context.Context, client *http.Client, node Node, q Package, bo
 		return nil, denied
 	}
 	if res.StatusCode != http.StatusOK {
-		res.Body.Close()
+		_ = res.Body.Close()
 		return nil, fmt.Errorf("%w: HTTP %d", denied, res.StatusCode)
 	}
 	return res.Body, nil
 }
 
 func Packages(token func() string, serve func(http.ResponseWriter, *http.Request, Package)) http.Handler {
-	var mu sync.Mutex
-	recent := make(map[[32]byte]time.Time)
+	recent := replayCache{limit: 1024, entries: make(map[[32]byte]time.Time)}
 	slots := make(chan struct{}, 3)
 	const window = 30 * time.Minute
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		a, err := channel(token())
-		h := r.Header.Get(packageHeader)
-		if err != nil || r.Method != http.MethodPost || len(h) > 2048 || len(h) == 0 {
-			w.WriteHeader(403)
-			return
-		}
-		b, err := base64.RawURLEncoding.DecodeString(h)
-		if err != nil {
-			w.WriteHeader(403)
-			return
-		}
-		raw, err := a.Open(nil, nil, b, []byte(PackagePath))
-		var q Package
-		if err != nil || json.Unmarshal(raw, &q) != nil || time.Since(q.Sent).Abs() > window {
-			w.WriteHeader(403)
+		q, b, ok := parsePackage(r, token())
+		if !ok {
+			w.WriteHeader(http.StatusForbidden)
 			return
 		}
 		key := sha256.Sum256(b)
-		mu.Lock()
-		now := time.Now()
-		for d, expires := range recent {
-			if expires.Before(now) {
-				delete(recent, d)
-			}
-		}
-		_, seen := recent[key]
-		if seen || len(recent) >= 1024 {
-			mu.Unlock()
+		if !recent.accept(key, q.Sent.Add(window)) {
 			w.WriteHeader(409)
 			return
 		}
-		recent[key] = q.Sent.Add(window)
-		mu.Unlock()
 		select {
 		case slots <- struct{}{}:
 			defer func() { <-slots }()
@@ -129,12 +105,12 @@ func IndexTransport(ctx context.Context, client *http.Client, n Node) *http.Tran
 		}
 		left, right := net.Pipe()
 		go func() {
-			defer right.Close()
+			defer func() { _ = right.Close() }()
 			resp, err := Transfer(ctx, client, n, Package{Action: Index}, right)
 			if err != nil {
 				return
 			}
-			defer resp.Close()
+			defer func() { _ = resp.Close() }()
 			_, _ = io.Copy(right, io.LimitReader(resp, 2<<20))
 		}()
 		return left, nil
@@ -156,7 +132,7 @@ func ServeIndex(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(502)
 		return
 	}
-	defer conn.Close()
+	defer func() { _ = conn.Close() }()
 	serveStream(w, r, conn)
 }
 
@@ -192,4 +168,22 @@ func serveStream(w http.ResponseWriter, r *http.Request, conn net.Conn) {
 			return
 		}
 	}
+}
+
+func parsePackage(r *http.Request, token string) (q Package, b []byte, ok bool) {
+	a, err := channel(token)
+	h := r.Header.Get(packageHeader)
+	if err != nil || r.Method != http.MethodPost || len(h) > 2048 || len(h) == 0 {
+		return q, nil, false
+	}
+	b, err = base64.RawURLEncoding.DecodeString(h)
+	if err != nil {
+		return q, nil, false
+	}
+	raw, err := a.Open(nil, nil, b, []byte(PackagePath))
+
+	if err != nil || json.Unmarshal(raw, &q) != nil || time.Since(q.Sent).Abs() > 30*time.Minute {
+		return q, nil, false
+	}
+	return q, b, true
 }

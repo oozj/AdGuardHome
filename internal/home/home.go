@@ -106,10 +106,7 @@ func Main(clientBuildFS fs.FS) {
 		os.Exit(osutil.ExitCodeFailure)
 	}
 	opts.disableUpdate = true
-	if !opts.checkConfig && opts.serviceControlAction == "" && opts.workDir != "" &&
-		!forkupdate.Managed() && forkupdate.Supported() {
-		os.Exit(forkupdate.Supervise(workDir, confPath, version.Version()))
-	}
+	superviseIfNeeded(opts, workDir, confPath)
 
 	ls := newLogSettings(ctx, l, opts, workDir, confPath)
 
@@ -1509,4 +1506,11 @@ func cmdlineUpdate(
 	}
 
 	os.Exit(osutil.ExitCodeSuccess)
+}
+
+func superviseIfNeeded(opts options, workDir, confPath string) {
+	if !opts.checkConfig && opts.serviceControlAction == "" && opts.workDir != "" &&
+		!forkupdate.Managed() && forkupdate.Supported() {
+		os.Exit(forkupdate.Supervise(workDir, confPath, version.Version()))
+	}
 }

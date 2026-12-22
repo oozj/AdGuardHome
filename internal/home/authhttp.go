@@ -294,10 +294,6 @@ func (web *webAPI) registerAuthHandlers() {
 
 // isPublicResource returns true if p is a path to a public resource.
 func isPublicResource(p string) (ok bool) {
-	if p == configsync.ReceivePath || p == cluster.ReadPath || p == cluster.UpdatePath || p == cluster.PackagePath {
-		return true
-	}
-
 	isAsset, err := path.Match("/assets/*", p)
 	if err != nil {
 		// The only error that is returned from path.Match is
@@ -318,6 +314,7 @@ func isPublicResource(p string) (ok bool) {
 	}
 
 	paths := []string{
+		configsync.ReceivePath, cluster.ReadPath, cluster.UpdatePath, cluster.PackagePath,
 		"/control/login",
 		"/apple/doh.mobileconfig",
 		"/apple/dot.mobileconfig",

@@ -12,6 +12,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/stretchr/testify/require"
 )
 
 func TestVerifiedSource(t *testing.T) {
@@ -43,7 +45,7 @@ func TestVerifiedSource(t *testing.T) {
 				if e != nil || !bytes.Equal(b, data) {
 					t.Fatal("wrong data")
 				}
-				f.Close()
+				_ = f.Close()
 			}
 			entries, _ := os.ReadDir(dir)
 			if len(entries) != 0 {
@@ -65,7 +67,7 @@ func TestStageSharedOffline(t *testing.T) {
 	im := Image{Tag: target, Size: int64(len(candidate)), Digest: fmt.Sprintf("%x", sha256.Sum256(candidate))}
 	work := t.TempDir()
 	config := filepath.Join(work, "settings.yaml")
-	if err := os.WriteFile(config, []byte("schema_version: 35\n"), 0600); err != nil {
+	if err := os.WriteFile(config, []byte("schema_version: 35\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	for _, body := range [][]byte{candidate[:2], bytes.Repeat([]byte("x"), len(candidate)), append(append([]byte{}, candidate...), 1)} {
@@ -73,7 +75,8 @@ func TestStageSharedOffline(t *testing.T) {
 			t.Fatal("accepted corrupt input")
 		}
 		files, err := os.ReadDir(directory(work))
-		if err != nil || len(files) != 0 {
+		require.NoError(t, err)
+		if len(files) != 0 {
 			t.Fatal("failed transfer left files behind")
 		}
 	}
@@ -99,7 +102,7 @@ func TestCatalogPlatformIsolation(t *testing.T) {
 		t.Fatal("missing assets")
 	}
 	for _, bad := range []string{strings.ReplaceAll(raw, "github.com", "example.org"), strings.ReplaceAll(raw, "linux-arm64", "linux-amd64"), strings.Replace(raw, "{", `{"prerelease":true,`, 1)} {
-		if _, err := decodeCatalog(strings.NewReader(bad)); err == nil {
+		if _, badErr := decodeCatalog(strings.NewReader(bad)); badErr == nil {
 			t.Fatal("unsafe catalog")
 		}
 	}

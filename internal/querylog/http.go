@@ -60,8 +60,10 @@ func (l *queryLog) ReadPage(ctx context.Context, search string, reasons []string
 	if limit < 1 || limit > 101 || skip < 0 || skip > 10000 {
 		return nil, fmt.Errorf("invalid page")
 	}
-	q := url.Values{"search": {search}, "reason": reasons, "older_than": {before},
-		"limit": {strconv.Itoa(limit)}, "offset": {strconv.Itoa(skip)}}
+	q := url.Values{
+		"search": {search}, "reason": reasons, "older_than": {before},
+		"limit": {strconv.Itoa(limit)}, "offset": {strconv.Itoa(skip)},
+	}
 	params, err := l.parseSearchParams(ctx, &http.Request{URL: &url.URL{RawQuery: q.Encode()}})
 	if err != nil {
 		return nil, err

@@ -5,12 +5,12 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
-	"errors"
 	"slices"
 	"sync"
 	"time"
 
 	"github.com/AdguardTeam/AdGuardHome/internal/stats"
+	"github.com/AdguardTeam/golibs/errors"
 )
 
 type Node struct {
@@ -68,68 +68,13 @@ type item struct {
 func Merge(ctx context.Context, nodes []Node, q Request, fetch func(context.Context, Node, Request) (Reply, error)) (Page, error) {
 	p := Page{Data: []Row{}, Missing: []string{}}
 	if q.Limit < 1 || q.Limit > 100 || len(q.Cursor) > 16384 {
-		return p, errors.New("bad page")
+		return p, errors.Error("bad page")
 	}
-	positions := map[string]position{}
-	if q.Cursor != "" {
-		b, err := base64.RawURLEncoding.DecodeString(q.Cursor)
-		if err != nil || json.Unmarshal(b, &positions) != nil || positions == nil {
-			return p, errors.New("bad cursor")
-		}
+	positions, cursorErr := parsePositions(q.Cursor)
+	if cursorErr != nil {
+		return p, cursorErr
 	}
-	var wg sync.WaitGroup
-	results := make([][]item, len(nodes))
-	states := make([]position, len(nodes))
-	failed := make([]bool, len(nodes))
-	slots := make(chan struct{}, 8)
-	for i, n := range nodes {
-		pos := positions[n.ID]
-		states[i] = pos
-		if pos.Done {
-			continue
-		}
-		wg.Go(func() {
-			select {
-			case slots <- struct{}{}:
-				defer func() { <-slots }()
-			case <-ctx.Done():
-				failed[i] = true
-				return
-			}
-			ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-			defer cancel()
-			req := Request{Search: q.Search, Reason: q.Reason, Limit: q.Limit + 1, Skip: pos.Count}
-			if !pos.Last.IsZero() {
-				req.Before = pos.Last.Format(time.RFC3339Nano)
-			}
-			res, err := fetch(ctx, n, req)
-			if err != nil || ctx.Err() != nil || len(res.Rows) > req.Limit {
-				failed[i] = true
-				return
-			}
-			if q.Cursor == "" && !res.Now.IsZero() {
-				d := time.Since(res.Now).Round(time.Second)
-				if d.Abs() > 30*time.Second {
-					states[i].Delta = d
-				}
-			}
-			for _, row := range res.Rows {
-				raw, _ := row["time"].(string)
-				at, err := time.Parse(time.RFC3339Nano, raw)
-				if err != nil {
-					failed[i] = true
-					return
-				}
-				row["source_node"] = n.ID
-				if states[i].Delta != 0 {
-					row["source_time"] = raw
-					row["time"] = at.Add(states[i].Delta).Format(time.RFC3339Nano)
-				}
-				results[i] = append(results[i], item{i, at, row})
-			}
-		})
-	}
-	wg.Wait()
+	results, states, failed := fetchPages(ctx, nodes, q, positions, fetch)
 	var rows []item
 	for i, n := range nodes {
 		if failed[i] {
@@ -146,6 +91,18 @@ func Merge(ctx context.Context, nodes []Node, q Request, fetch func(context.Cont
 		used[r.index]++
 		p.Data = append(p.Data, r.row)
 	}
+	next, more := nextPositions(nodes, states, results, used, failed)
+	if more {
+		b, err := json.Marshal(next)
+		if err != nil {
+			return p, err
+		}
+		p.Oldest = base64.RawURLEncoding.EncodeToString(b)
+	}
+	return p, nil
+}
+
+func nextPositions(nodes []Node, states []position, results [][]item, used []int, failed []bool) (map[string]position, bool) {
 	more := false
 	next := map[string]position{}
 	for i, n := range nodes {
@@ -170,12 +127,81 @@ func Merge(ctx context.Context, nodes []Node, q Request, fetch func(context.Cont
 		more = more || used[i] < len(results[i])
 		next[n.ID] = states[i]
 	}
-	if more {
-		b, err := json.Marshal(next)
-		if err != nil {
-			return p, err
+
+	return next, more
+}
+
+type fetchPage = func(context.Context, Node, Request) (Reply, error)
+
+func fetchPages(ctx context.Context, nodes []Node, q Request, positions map[string]position, fetch fetchPage) ([][]item, []position, []bool) {
+	var wg sync.WaitGroup
+	results := make([][]item, len(nodes))
+	states := make([]position, len(nodes))
+	failed := make([]bool, len(nodes))
+	slots := make(chan struct{}, 8)
+	for i, n := range nodes {
+		states[i] = positions[n.ID]
+		if states[i].Done {
+			continue
 		}
-		p.Oldest = base64.RawURLEncoding.EncodeToString(b)
+		wg.Go(func() {
+			select {
+			case slots <- struct{}{}:
+				defer func() { <-slots }()
+			case <-ctx.Done():
+				failed[i] = true
+				return
+			}
+			results[i], failed[i] = readPage(ctx, n, i, q, &states[i], fetch)
+		})
 	}
-	return p, nil
+	wg.Wait()
+	return results, states, failed
+}
+
+func readPage(ctx context.Context, n Node, i int, q Request, pos *position, fetch fetchPage) (items []item, failed bool) {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	req := Request{Search: q.Search, Reason: q.Reason, Limit: q.Limit + 1, Skip: pos.Count}
+	if !pos.Last.IsZero() {
+		req.Before = pos.Last.Format(time.RFC3339Nano)
+	}
+	res, err := fetch(ctx, n, req)
+	if err != nil || ctx.Err() != nil || len(res.Rows) > req.Limit {
+		return nil, true
+	}
+	if q.Cursor == "" && !res.Now.IsZero() {
+		if d := time.Since(res.Now).Round(time.Second); d.Abs() > 30*time.Second {
+			pos.Delta = d
+		}
+	}
+	return labelRows(res.Rows, n.ID, i, pos.Delta)
+}
+
+func labelRows(rows []Row, id string, i int, delta time.Duration) (items []item, failed bool) {
+	for _, row := range rows {
+		raw, _ := row["time"].(string)
+		at, err := time.Parse(time.RFC3339Nano, raw)
+		if err != nil {
+			return nil, true
+		}
+		row["source_node"] = id
+		if delta != 0 {
+			row["source_time"] = raw
+			row["time"] = at.Add(delta).Format(time.RFC3339Nano)
+		}
+		items = append(items, item{i, at, row})
+	}
+	return items, false
+}
+
+func parsePositions(cursor string) (map[string]position, error) {
+	positions := map[string]position{}
+	if cursor != "" {
+		b, err := base64.RawURLEncoding.DecodeString(cursor)
+		if err != nil || json.Unmarshal(b, &positions) != nil || positions == nil {
+			return nil, errors.Error("bad cursor")
+		}
+	}
+	return positions, nil
 }

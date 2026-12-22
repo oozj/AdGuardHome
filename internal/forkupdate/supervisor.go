@@ -4,7 +4,6 @@ package forkupdate
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -12,10 +11,14 @@ import (
 	"path/filepath"
 	"syscall"
 	"time"
+
+	"github.com/AdguardTeam/golibs/errors"
 )
 
-const childKey = "AGH_FORK_WORKER"
-const RestartCode = 77
+const (
+	childKey    = "AGH_FORK_WORKER"
+	RestartCode = 77
+)
 
 func Managed() bool { return os.Getenv(childKey) == "1" }
 
@@ -27,7 +30,7 @@ func ReportReady() {
 	f := os.NewFile(3, "ready")
 	if f != nil {
 		_, _ = f.Write([]byte{1})
-		f.Close()
+		_ = f.Close()
 	}
 }
 
@@ -48,7 +51,7 @@ func child(path string, probe bool, signals <-chan os.Signal, commit func() erro
 	if err != nil {
 		return false, 1
 	}
-	defer r.Close()
+	defer func() { _ = r.Close() }()
 	cmd := exec.Command(path, os.Args[1:]...)
 	cmd.Env = append(os.Environ(), childKey+"=1", "AGH_UPDATE_PROBE=0")
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
@@ -57,26 +60,60 @@ func child(path string, probe bool, signals <-chan os.Signal, commit func() erro
 		cmd.ExtraFiles = []*os.File{w}
 	}
 	err = cmd.Start()
-	w.Close()
+	_ = w.Close()
 	if err != nil {
 		return false, 1
 	}
-	done := make(chan error, 1)
-	go func() { done <- cmd.Wait() }()
-	ready = !probe
 	var ok chan bool
 	var timeout <-chan time.Time
 	if probe {
 		ok = make(chan bool, 1)
 		timeout = time.After(60 * time.Second)
-		ch := ok
-		go func() { var buf [1]byte; n, e := r.Read(buf[:]); ch <- e == nil && n == 1 && buf[0] == 1 }()
+		go probeWorker(r, ok)
 	}
+	return waitWorker(cmd, signals, ok, timeout, commit)
+}
+
+// Supervise keeps the original executable as the launcher. On the next boot
+// a verified newer binary in the persistent work directory takes precedence.
+func Supervise(work, config, baseVersion string) int {
+	dir := directory(work)
+	base, err := os.Executable()
+	if err != nil {
+		return 1
+	}
+	signals := make(chan os.Signal, 4)
+	signal.Notify(signals, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
+	defer signal.Stop(signals)
+	path, current := base, baseVersion
+	if im, active, e := readImage(dir, "active.json"); e == nil && Newer(im.Tag, current) {
+		path, current = active, im.Tag
+	}
+	l := launcher{
+		dir: dir, path: path, base: base, current: current, config: config, signals: signals,
+		pending: filepath.Join(dir, "pending.json"), backup: filepath.Join(dir, "previous.yaml"), attempt: filepath.Join(dir, "trying"),
+	}
+	if err = l.recoverAttempt(); err != nil {
+		return 1
+	}
+	return l.run()
+}
+
+func probeWorker(r *os.File, ch chan<- bool) {
+	var buf [1]byte
+	n, err := r.Read(buf[:])
+	ch <- err == nil && n == 1 && buf[0] == 1
+}
+
+func waitWorker(cmd *exec.Cmd, signals <-chan os.Signal, ok <-chan bool, timeout <-chan time.Time, commit func() error) (ready bool, code int) {
+	done := make(chan struct{})
+	go func() { _ = cmd.Wait(); close(done) }()
+	ready = ok == nil
 	for {
 		select {
 		case sig := <-signals:
 			_ = cmd.Process.Signal(sig)
-			if sig == syscall.SIGTERM || sig == os.Interrupt {
+			if stopping(sig) {
 				<-done
 				return ready, 0
 			}
@@ -99,83 +136,94 @@ func child(path string, probe bool, signals <-chan os.Signal, commit func() erro
 	}
 }
 
-// Supervise keeps the original executable as the launcher. On the next boot
-// a verified newer binary in the persistent work directory takes precedence.
-func Supervise(work, config, baseVersion string) int {
-	dir := directory(work)
-	base, err := os.Executable()
+func stopping(sig os.Signal) bool { return sig == syscall.SIGTERM || sig == os.Interrupt }
+
+type launcher struct {
+	dir, path, base, current, config string
+	pending, backup, attempt         string
+	signals                          <-chan os.Signal
+}
+
+func (l *launcher) restore() error {
+	b, err := os.ReadFile(l.backup)
 	if err != nil {
-		return 1
+		return err
 	}
-	signals := make(chan os.Signal, 4)
-	signal.Notify(signals, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
-	defer signal.Stop(signals)
-	path, current := base, baseVersion
-	if im, active, e := readImage(dir, "active.json"); e == nil && Newer(im.Tag, current) {
-		path, current = active, im.Tag
+	if err = atomicFile(l.config, b); err != nil {
+		return err
 	}
-	pending := filepath.Join(dir, "pending.json")
-	backup := filepath.Join(dir, "previous.yaml")
-	attempt := filepath.Join(dir, "trying")
-	restore := func() error {
-		b, e := os.ReadFile(backup)
-		if e != nil {
-			return e
-		}
-		if e = atomicFile(config, b); e != nil {
-			return e
-		}
-		return os.Remove(attempt)
+	return os.Remove(l.attempt)
+}
+
+func (l *launcher) recoverAttempt() error {
+	raw, err := os.ReadFile(l.attempt)
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		return nil
+	case err != nil:
+		return err
+	case string(raw) == l.current:
+		return os.Remove(l.attempt)
+	default:
+		return l.restore()
 	}
-	if raw, e := os.ReadFile(attempt); e == nil {
-		if string(raw) == current {
-			os.Remove(attempt)
-		} else if restore() != nil {
-			return 1
-		}
-	} else if !errors.Is(e, os.ErrNotExist) {
-		return 1
+}
+
+func (l *launcher) commit() error {
+	if err := os.Rename(l.pending, filepath.Join(l.dir, "active.json")); err != nil {
+		return err
 	}
+	_ = os.Remove(l.attempt)
+	if l.path != l.base {
+		_ = os.Remove(l.path)
+	}
+	return nil
+}
+
+func (l *launcher) prepare(tag string) error {
+	conf, err := os.ReadFile(l.config)
+	if err != nil {
+		return err
+	}
+	if err = atomicFile(l.backup, conf); err != nil {
+		return err
+	}
+	return atomicFile(l.attempt, []byte(tag))
+}
+
+func (l *launcher) run() int {
 	for {
-		ready, code := child(path, false, signals, nil)
+		ready, code := child(l.path, false, l.signals, nil)
 		if !ready || code != RestartCode {
 			return code
 		}
 		for code == RestartCode {
-			im, next, e := readImage(dir, "pending.json")
-			if e != nil || !Newer(im.Tag, current) {
+			im, next, err := readImage(l.dir, "pending.json")
+			if err != nil || !Newer(im.Tag, l.current) || l.prepare(im.Tag) != nil {
 				break
 			}
-			conf, e := os.ReadFile(config)
-			if e != nil || atomicFile(backup, conf) != nil || atomicFile(attempt, []byte(im.Tag)) != nil {
-				break
-			}
-			ready, code = child(next, true, signals, func() error {
-				if e := os.Rename(pending, filepath.Join(dir, "active.json")); e != nil {
-					return e
-				}
-				os.Remove(attempt)
-				if path != base {
-					os.Remove(path)
-				}
-				return nil
-			})
+			ready, code = child(next, true, l.signals, l.commit)
 			if !ready {
-				fmt.Fprintln(os.Stderr, "update failed health check, restoring previous version")
-				if restore() != nil {
-					return 1
-				}
-				os.Remove(next)
-				os.Remove(pending)
-				if code == 0 {
-					return 0
-				}
+				code = l.rollback(next, code)
 				break
 			}
-			path, current = next, im.Tag
-			if code != RestartCode {
-				return code
-			}
+			l.path, l.current = next, im.Tag
+		}
+		if code != RestartCode {
+			return code
 		}
 	}
+}
+
+func (l *launcher) rollback(next string, code int) int {
+	fmt.Fprintln(os.Stderr, "update failed health check, restoring previous version")
+	if l.restore() != nil {
+		return 1
+	}
+	_ = os.Remove(next)
+	_ = os.Remove(l.pending)
+	if code == 0 {
+		return 0
+	}
+	return RestartCode
 }

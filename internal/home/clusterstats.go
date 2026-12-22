@@ -72,7 +72,6 @@ func (s *configSyncService) handleClusterStats(w http.ResponseWriter, r *http.Re
 }
 
 func collectStats(ctx context.Context, nodes []cluster.Node, hours int, read nodeReader) dashboardStats {
-	out := dashboardStats{Included: []string{}, Missing: []string{}}
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	results := make([]*stats.Snapshot, len(nodes))
@@ -93,6 +92,11 @@ func collectStats(ctx context.Context, nodes []cluster.Node, hours int, read nod
 		})
 	}
 	wg.Wait()
+	return combineStats(nodes, results, hours)
+}
+
+func combineStats(nodes []cluster.Node, results []*stats.Snapshot, hours int) dashboardStats {
+	out := dashboardStats{Included: []string{}, Missing: []string{}}
 	var valid []*stats.Snapshot
 	hour := uint32(time.Now().Unix() / 3600)
 	for i, snapshot := range results {

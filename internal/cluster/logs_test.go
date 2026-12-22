@@ -31,6 +31,7 @@ func TestMerge(t *testing.T) {
 		t.Fatal("unexpected continuation")
 	}
 }
+
 func TestPrivateRead(t *testing.T) {
 	const key = "01234567890123456789012345678901"
 	calls := 0
@@ -57,5 +58,18 @@ func TestPrivateRead(t *testing.T) {
 	b, _ := json.Marshal(n)
 	if string(b) != "{\"id\":\"\"}" {
 		t.Fatal("private fields exposed")
+	}
+}
+
+func TestReplayCache(t *testing.T) {
+	c := replayCache{entries: make(map[[32]byte]time.Time), limit: 1}
+	first, second := [32]byte{1}, [32]byte{2}
+	until := time.Now().Add(time.Minute)
+	if !c.accept(first, until) || c.accept(first, until) || c.accept(second, until) {
+		t.Fatal("expected only the first request to be admitted")
+	}
+	c.entries[first] = time.Now().Add(-time.Minute)
+	if !c.accept(second, until) {
+		t.Fatal("expired entry kept consuming capacity")
 	}
 }

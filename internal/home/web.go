@@ -199,7 +199,7 @@ func (srv *httpsServer) waitForTLSReady() (ok bool) {
 // webAPI is the web UI and API server.
 type webAPI struct {
 	configSync *configSyncService
-	conf *webAPIConfig
+	conf       *webAPIConfig
 
 	// confModifier is used to update the global configuration.
 	confModifier agh.ConfigModifier

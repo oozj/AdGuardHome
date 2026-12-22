@@ -3,11 +3,12 @@ package forkupdate
 import (
 	"context"
 	"crypto/sha256"
-	"errors"
 	"fmt"
 	"io"
 	"os"
 	"time"
+
+	"github.com/AdguardTeam/golibs/errors"
 )
 
 // Source opens one download of a specific public asset. Closing its context
@@ -27,7 +28,7 @@ func copyVerified(out io.Writer, src io.Reader, im Image) error {
 		return fmt.Errorf("received %d of %d bytes", n, im.Size)
 	}
 	if fmt.Sprintf("%x", hash.Sum(nil)) != im.Digest {
-		return errors.New("release SHA-256 mismatch")
+		return errors.Error("release SHA-256 mismatch")
 	}
 	return nil
 }
@@ -37,21 +38,17 @@ func download(ctx context.Context, dir string, im Image, source Source) (*os.Fil
 	if err != nil {
 		return nil, err
 	}
-	defer body.Close()
-	f, err := os.CreateTemp(dir, ".agh-transfer-*")
+	defer func() { _ = body.Close() }()
+	f, err := transferFile(dir)
 	if err != nil {
 		return nil, err
 	}
-	// Supported platforms permit removing the name while the file is open.
-	// A crash or a cancelled download cannot leave a stale executable behind.
-	if err = os.Remove(f.Name()); err == nil {
-		err = copyVerified(f, body, im)
-	}
+	err = copyVerified(f, body, im)
 	if err == nil {
 		_, err = f.Seek(0, io.SeekStart)
 	}
 	if err != nil {
-		f.Close()
+		_ = f.Close()
 		return nil, err
 	}
 	return f, nil
@@ -66,14 +63,9 @@ func FirstVerified(ctx context.Context, dir string, im Image, sources []Source) 
 func firstVerified(ctx context.Context, dir string, im Image, sources []Source, delay time.Duration) (*os.File, int, error) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	type result struct {
-		file  *os.File
-		index int
-		err   error
-	}
-	results := make(chan result)
+	results := make(chan downloadResult)
 	if len(sources) == 0 {
-		return nil, -1, errors.New("no package sources")
+		return nil, -1, errors.Error("no package sources")
 	}
 	next, active := 0, 0
 	timer := time.NewTimer(delay)
@@ -83,16 +75,7 @@ func firstVerified(ctx context.Context, dir string, im Image, sources []Source, 
 		next++
 		active++
 		timer.Reset(delay)
-		go func() {
-			f, err := download(ctx, dir, im, sources[i])
-			select {
-			case results <- result{f, i, err}:
-			case <-ctx.Done():
-				if f != nil {
-					f.Close()
-				}
-			}
-		}()
+		go tryDownload(ctx, dir, im, sources[i], i, results)
 	}
 	launch()
 	var last error
@@ -116,4 +99,21 @@ func firstVerified(ctx context.Context, dir string, im Image, sources []Source, 
 		}
 	}
 	return nil, -1, fmt.Errorf("all %d sources failed: %w", len(sources), last)
+}
+
+type downloadResult struct {
+	file  *os.File
+	index int
+	err   error
+}
+
+func tryDownload(ctx context.Context, dir string, im Image, source Source, i int, results chan<- downloadResult) {
+	f, err := download(ctx, dir, im, source)
+	select {
+	case results <- downloadResult{f, i, err}:
+	case <-ctx.Done():
+		if f != nil {
+			_ = f.Close()
+		}
+	}
 }

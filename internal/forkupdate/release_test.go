@@ -31,13 +31,13 @@ func TestVerify(t *testing.T) {
 	dir := t.TempDir()
 	item := Image{Tag: "v1.0.2-custom.1", Digest: fmt.Sprintf("%x", sha256.Sum256([]byte("test")))}
 	path := filepath.Join(dir, item.Tag)
-	if err := os.WriteFile(path, []byte("test"), 0700); err != nil {
+	if err := os.WriteFile(path, []byte("test"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := item.verify(dir); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(path, []byte("other"), 0700); err != nil {
+	if err := os.WriteFile(path, []byte("other"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := item.verify(dir); err == nil {
