@@ -47,7 +47,8 @@
       'matrix':
         'os':
           - 'windows-latest'
-          - 'macos-latest'
+          # Keep macOS tests available when the hosted ARM64 pool is saturated.
+          - 'macos-26-intel'
           - 'ubuntu-latest'
     'steps':
       - 'uses': 'actions/checkout@v6'
@@ -72,6 +73,10 @@
               go-os-check \
               go-lint \
               ;
+
+          if [ "$RUNNER_OS" = "macOS" ]; then
+              CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go vet ./...
+          fi
         'shell': 'bash'
       - 'uses': 'actions/setup-node@v7'
         'with':
